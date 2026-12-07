@@ -2252,11 +2252,19 @@
 
     var rows = data.items.map(function (d) {
       var mt = deliveryMapTarget(d);
+      var whereCell = d.destinationType === 'COMPANY'
+        ? esc(d.officeName || d.companyName || 'Şirkət') +
+          (d.officeAddress ? '<div class="small muted">' + esc(d.officeAddress) + '</div>' : '')
+        : 'Ev';
+      var customerCell = esc(d.customerName || '—') +
+        (d.destinationType === 'HOME' && d.address
+          ? '<div class="small muted">' + esc(d.address) + '</div>'
+          : '');
       return [
         date(d.deliveredAt),
         esc(WATER[d.waterType] || d.waterType || '—'),
-        esc(d.destinationType === 'COMPANY' ? (d.officeName || d.companyName || 'Şirkət') : 'Ev'),
-        esc(d.customerName || '—'),
+        whereCell,
+        customerCell,
         esc(d.workerName || '—'),
         String(d.bottleCount || 0),
         money(d.totalAmount),
@@ -2600,6 +2608,16 @@ function newDeliveryForm() {
         '<input id="n-name" /></label>' +
       '</div>' +
 
+      // An admin may record a drop on a worker's behalf. Choosing the worker
+      // here is what makes the row appear in that worker's own list, where they
+      // can open the address and confirm the handover.
+      (isAdmin()
+        ? '<label class="field"><span class="field-label">İşçi (bu çatdırılmanı görəcək)</span>' +
+          '<select id="n-worker"><option value="">— Özüm qeyd edirəm (admin) —</option></select>' +
+          '<span class="field-label" style="margin-top:4px">Seçilən işçi çatdırılmanı öz panelində görəcək və təsdiqləyə biləcək.</span>' +
+          '</label>'
+        : '') +
+
       moneyField('n-count', 'Bidon sayı', '') +
       dateField(),
       [
@@ -2652,6 +2670,11 @@ function newDeliveryForm() {
             officeId: dest === 'COMPANY' ? ($('#n-office').value || undefined) : undefined,
             address: dest === 'HOME' ? $('#n-addr').value.trim() : undefined,
             bottleCount: count,
+            // Only an admin can assign the row to someone else; a worker's
+            // delivery is always their own, and the server enforces that.
+            workerId: isAdmin() && $('#n-worker') && $('#n-worker').value
+              ? $('#n-worker').value
+              : undefined,
             deliveredAt: deliveredAt,
             idempotencyKey: idem('d'),
           }).then(function (created) {
@@ -2812,11 +2835,33 @@ function newDeliveryForm() {
         }
         $('#n-company').innerHTML = companyOptions();
         $('#n-office').innerHTML = officeOptions(companies[0].id);
+        officeMapLine();
       })
       .catch(function (e) {
         $('#n-company').innerHTML = '<option value="">Yüklənə bilmədi</option>';
         toast(e.message, 'err');
       });
+
+    // Admin-only: who will see and confirm this delivery. Loaded after the form
+    // is open so a slow worker list never blocks the destination picker.
+    if (isAdmin()) {
+      api('GET', '/users?pageSize=100&isActive=true')
+        .then(function (d) {
+          var sel = $('#n-worker');
+          if (!sel) return;
+          var list = d.items || [];
+          sel.innerHTML = '<option value="">— Özüm qeyd edirəm (admin) —</option>' +
+            (list.length
+              ? list.map(function (u) {
+                  return '<option value="' + u.id + '">' + esc(u.fullName) + ' · ' + esc(u.username) + '</option>';
+                }).join('')
+              : '<option value="" disabled>Aktiv işçi yoxdur</option>');
+        })
+        .catch(function () {
+          var sel = $('#n-worker');
+          if (sel) sel.innerHTML = '<option value="">İşçi siyahısı yüklənmədi</option>';
+        });
+    }
   }
 
   // ------------------------------------------------------------- debts --
