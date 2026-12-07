@@ -431,6 +431,7 @@
     { id: 'notifications', icon: '🔔', label: 'Bildirişlər', roles: ['ADMIN'] },
     { id: 'mystock',   icon: '🧴', label: 'Bidonlarım', roles: ['WORKER'] },
     { id: 'customers', icon: '👥', label: 'Müştərilər', roles: ['ADMIN', 'WORKER'] },
+    { id: 'companies', icon: '🏢', label: 'Şirkətlər', roles: ['ADMIN'] },
     { id: 'deposits',  icon: '💧', label: 'Depozitlər', roles: ['ADMIN'] },
     { id: 'deliveries',icon: '🚚', label: 'Çatdırılmalar', roles: ['ADMIN', 'WORKER'] },
     { id: 'debts',     icon: '⚠️', label: 'Borclar',   roles: ['ADMIN', 'WORKER'] },
@@ -868,6 +869,7 @@
     if (page === 'notifications') return pageNotifications(view);
     if (page === 'mystock') return pageMyStock(view);
     if (page === 'customers') return pageCustomers(view);
+    if (page === 'companies') return pageCompanies(view);
     if (page === 'deposits') return pageDeposits(view);
     if (page === 'deliveries') return pageDeliveries(view);
     if (page === 'debts') return pageDebts(view);
@@ -1813,6 +1815,22 @@
     return [d.customerLatitude, d.customerLongitude];
   }
 
+  /**
+   * Where the maps button for a delivery should go.
+   *
+   * A home drop follows the customer address snapshot. A company drop is
+   * addressed by its branch, so it uses the branch pin when one is saved and
+   * otherwise searches "Company Branch" instead of a person's street.
+   */
+  function deliveryMapTarget(d) {
+    if (d.destinationType === 'COMPANY') {
+      var label = [d.companyName, d.officeName].filter(Boolean).join(' ');
+      return [d.officeAddress || (label ? label + ', Bakı' : ''), d.officeLatitude, d.officeLongitude];
+    }
+    var dc = deliveryCoords(d);
+    return [d.address, dc[0], dc[1]];
+  }
+
   function depositBadge(type) {
     var t = DEPOSIT_TYPE[type] || { label: type || '—', cls: 'badge-muted' };
     return '<span class="badge ' + t.cls + '">' + esc(t.label) + '</span>';
@@ -2233,7 +2251,7 @@
     var data = await api('GET', url);
 
     var rows = data.items.map(function (d) {
-      var dc = deliveryCoords(d);
+      var mt = deliveryMapTarget(d);
       return [
         date(d.deliveredAt),
         esc(WATER[d.waterType] || d.waterType || '—'),
@@ -2247,7 +2265,7 @@
         confirmBadge(d),
         statusBadge(d.status),
         '<button class="btn btn-outline btn-sm" data-id="' + d.id + '">Aç</button> ' +
-          mapButton(d.address, dc[0], dc[1], '📍'),
+          mapButton(mt[0], mt[1], mt[2], '📍'),
       ];
     });
 
@@ -2359,7 +2377,10 @@
           (d.confirmedByName ? ' · ' + esc(d.confirmedByName) : '')
         : '<span class="badge badge-warn">Gözləyir</span> · stok hələ çıxmayıb';
 
-    var dc = deliveryCoords(d);
+    var mt = deliveryMapTarget(d);
+    var addressLabel = d.destinationType === 'COMPANY'
+      ? (d.officeAddress || [d.companyName, d.officeName].filter(Boolean).join(' '))
+      : d.address;
 
     openModal('Çatdırılma · ' + date(d.deliveredAt),
       '<dl class="kv">' +
@@ -2367,7 +2388,7 @@
         '<dt>İşçi</dt><dd>' + esc(d.workerName || '—') + '</dd>' +
         '<dt>Su</dt><dd>' + esc(WATER_FULL[d.waterType] || d.waterType) + '</dd>' +
         '<dt>Hara</dt><dd>' + destination + '</dd>' +
-        '<dt>Ünvan</dt><dd>' + mapsLink(d.address, dc[0], dc[1]) + '</dd>' +
+        '<dt>Ünvan</dt><dd>' + mapsLink(addressLabel, mt[1], mt[2]) + '</dd>' +
         '<dt>Bidon sayı</dt><dd>' + d.bottleCount + '</dd>' +
         '<dt>Bir bidon</dt><dd>' + (priceMissing ? '<span class="badge badge-warn">qiymət yazılmayıb</span>' : money(d.unitPrice) + ' AZN') + '</dd>' +
         '<dt>Ümumi</dt><dd>' + money(d.totalAmount) + ' AZN</dd>' +
@@ -2381,14 +2402,12 @@
       (canConfirm
         ? '<div class="alert alert-info">Çatdırılma hələ təsdiqlənməyib. Bidonlar yalnız <strong>Təsdiqlə</strong> düyməsindən sonra işçinin balansından çıxır.</div>'
         : '') +
-      (d.destinationType === 'HOME'
-        ? '<div class="toolbar" style="margin:0 0 12px">' +
-            mapButton(d.address, dc[0], dc[1], '📍 Google Maps marşrutu') +
-            (d.customerPhone
-              ? '<a class="btn btn-outline btn-sm" href="tel:' + esc(d.customerPhone) + '">📞 ' + esc(d.customerPhone) + '</a>'
-              : '') +
-          '</div>'
-        : '') +
+      '<div class="toolbar" style="margin:0 0 12px">' +
+        mapButton(mt[0], mt[1], mt[2], '📍 Google Maps marşrutu') +
+        (d.customerPhone
+          ? '<a class="btn btn-outline btn-sm" href="tel:' + esc(d.customerPhone) + '">📞 ' + esc(d.customerPhone) + '</a>'
+          : '') +
+      '</div>' +
       (isAdmin() && d.status !== 'CANCELLED' && !d.isConfirmed
         ? '<div class="alert alert-info">Qiymət və ödəniş təsdiqdən sonra yazılır.</div>'
         : '') +
@@ -2561,6 +2580,7 @@ function newDeliveryForm() {
           '<select id="n-company">' + companyOptions() + '</select></label>' +
         '<label class="field"><span class="field-label">Ofis</span>' +
           '<select id="n-office">' + officeOptions(companies[0] && companies[0].id) + '</select></label>' +
+        '<div id="n-office-map" class="small" style="margin:-6px 0 10px"></div>' +
       '</div>' +
 
       '<label class="field" id="n-addr-wrap"><span class="field-label">Ünvan</span>' +
@@ -2664,9 +2684,25 @@ function newDeliveryForm() {
       $('#n-customer-wrap').hidden = dest === 'COMPANY';
     });
 
+    function officeMapLine() {
+      var el = $('#n-office-map');
+      if (!el) return;
+      var cid = $('#n-company').value;
+      var oid = $('#n-office') ? $('#n-office').value : '';
+      var c = companies.filter(function (x) { return x.id === cid; })[0];
+      var o = c && c.offices.filter(function (x) { return x.id === oid; })[0];
+      if (!c || !o) { el.innerHTML = ''; return; }
+      var label = c.name + (o.name === 'Baş ofis' ? '' : ' — ' + o.name);
+      el.innerHTML = '<a target="_blank" rel="noopener" href="' + officeMapsUrl(c.name, o) + '">' +
+        '📍 ' + esc(label) + ' — Google Maps-də aç</a>';
+    }
+
     $('#n-company').addEventListener('change', function () {
       $('#n-office').innerHTML = officeOptions(this.value);
+      officeMapLine();
     });
+    $('#n-office').addEventListener('change', officeMapLine);
+    officeMapLine();
 
     // One tap for today, or for either of the two days before it. The chosen
     // button is filled, so the date on screen is never a guess.
@@ -3068,6 +3104,136 @@ function newDeliveryForm() {
    * Company expenses. Admin-only, because an expense reduces profit. A wrong
    * entry is voided, never deleted, so the ledger keeps its history.
    */
+  // ------------------------------------------------------ companies ----
+  /**
+   * Companies and their branches. Each branch row opens that exact branch in
+   * Google Maps: the saved pin when an admin has set one, otherwise a search
+   * for "Company Branch, Bakı" (no paid Geocoding API involved).
+   */
+  function officeMapsUrl(companyName, office) {
+    var q;
+    if (office.latitude != null && office.longitude != null) {
+      q = office.latitude + ',' + office.longitude;
+    } else {
+      var name = office.name === 'Baş ofis' ? '' : office.name;
+      q = (office.address || [companyName, name].filter(Boolean).join(' ') + ', Bakı');
+    }
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
+  }
+
+  function officeForm(company, office) {
+    if (office) return officeEditModal(company, office);
+    openModal('Yeni filial — ' + (company.name || ''),
+      textField('of-name', 'Filial adı', '') +
+      textField('of-addr', 'Ünvan (istəyə bağlı)', '', { multiline: true }) +
+      textField('of-lat', 'En dairəsi (latitude, istəyə bağlı)', '') +
+      textField('of-lng', 'Uzunluq (longitude, istəyə bağlı)', '') +
+      '<div class="alert alert-info small">Koordinatları Google Maps-də binaya sağ klik → ' +
+        '“What’s here?” ilə götürüb yazsanız, filial dəqiq qapıya açılacaq. Boş buraxsanız ' +
+        'filial adı ilə xəritədə axtarılacaq.</div>',
+      [
+        { label: 'Ləğv et', kind: 'outline' },
+        { label: 'Yadda saxla', kind: 'primary', onClick: function () { return saveOffice(company, null); } },
+      ]);
+  }
+
+  function officeEditModal(company, office) {
+    openModal('Filial redaktəsi — ' + (office.name || ''),
+      textField('of-name', 'Filial adı', office.name || '') +
+      textField('of-addr', 'Ünvan (istəyə bağlı)', office.address || '', { multiline: true }) +
+      textField('of-lat', 'En dairəsi (latitude, istəyə bağlı)', office.latitude == null ? '' : String(office.latitude)) +
+      textField('of-lng', 'Uzunluq (longitude, istəyə bağlı)', office.longitude == null ? '' : String(office.longitude)) +
+      '<div class="alert alert-info small">📍 düyməsi bu ünvanı/koordinatı Google Maps-də açır.</div>',
+      [
+        { label: 'Ləğv et', kind: 'outline' },
+        { label: 'Yadda saxla', kind: 'primary', onClick: function () { return saveOffice(company, office); } },
+      ]);
+  }
+
+  function saveOffice(company, office) {
+    var name = $('#of-name').value.trim();
+    if (name.length < 2) throw new Error('Filial adı ən azı 2 simvol olmalıdır.');
+    var lat = $('#of-lat').value.trim();
+    var lng = $('#of-lng').value.trim();
+    var body = {
+      name: name,
+      address: $('#of-addr').value.trim() || null,
+      latitude: lat === '' ? null : Number(lat),
+      longitude: lng === '' ? null : Number(lng),
+    };
+    var req = office
+      ? api('PATCH', '/companies/' + company.id + '/offices/' + office.id, body)
+      : api('POST', '/companies/' + company.id + '/offices', body);
+    return req.then(function () {
+      closeModal();
+      toast('Filial saxlanıldı.', 'ok');
+      navigate('companies');
+    });
+  }
+
+  function newCompanyForm() {
+    openModal('Yeni şirkət',
+      textField('co-name', 'Şirkət adı', '') +
+      '<div class="alert alert-info small">Qiymətləri sonra “Qiymətlər” bölməsindən təyin edə bilərsiniz.</div>',
+      [
+        { label: 'Ləğv et', kind: 'outline' },
+        { label: 'Yadda saxla', kind: 'primary', onClick: function () {
+          var name = $('#co-name').value.trim();
+          if (name.length < 2) throw new Error('Şirkət adı ən azı 2 simvol olmalıdır.');
+          return api('POST', '/companies', { name: name }).then(function () {
+            closeModal();
+            toast('Şirkət əlavə edildi.', 'ok');
+            navigate('companies');
+          });
+        } },
+      ]);
+  }
+
+  async function pageCompanies(view) {
+    var rows = await api('GET', '/companies?all=1');
+
+    view.innerHTML =
+      '<div class="toolbar">' +
+        '<span class="grow small muted">Şirkət filialları. 📍 düyməsi həmin filialı Google Maps-də açır.</span>' +
+        '<button class="btn btn-primary btn-sm" id="co-add">+ Şirkət</button>' +
+      '</div>' +
+      (rows.length
+        ? rows.map(function (c) {
+            var offices = c.offices || [];
+            return panel(c.name,
+              '<button class="btn btn-outline btn-sm" data-office-add="' + c.id + '">+ Filial</button>',
+              table(
+                [{ label: 'Filial' }, { label: 'Ünvan' }, { label: 'Xəritə' }, { label: '', cls: 'actions' }],
+                offices.map(function (o) {
+                  return [
+                    esc(o.name) + (o.isActive ? '' : ' <span class="badge badge-muted">deaktiv</span>'),
+                    esc(o.address || '—'),
+                    '<a class="btn btn-outline btn-sm map-btn" target="_blank" rel="noopener" href="' +
+                      officeMapsUrl(c.name, o) + '">📍 Aç</a>',
+                    '<button class="btn btn-outline btn-sm" data-office-edit="' + o.id + '" data-company="' + c.id + '">Redaktə</button>',
+                  ];
+                }),
+                'Filial yoxdur.',
+              ));
+          }).join('')
+        : '<div class="empty">Şirkət yoxdur. “+ Şirkət” ilə əlavə edin.</div>');
+
+    $('#co-add').addEventListener('click', newCompanyForm);
+    $$('#view [data-office-add]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var c = rows.filter(function (x) { return x.id === b.dataset.officeAdd; })[0];
+        if (c) officeForm(c, null);
+      });
+    });
+    $$('#view [data-office-edit]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var c = rows.filter(function (x) { return x.id === b.dataset.company; })[0];
+        var o = c && c.offices.filter(function (x) { return x.id === b.dataset.officeEdit; })[0];
+        if (c && o) officeForm(c, o);
+      });
+    });
+  }
+
   async function pageExpenses(view) {
     var f = EXPENSE_FILTER;
     var url = '/expenses?pageSize=100';

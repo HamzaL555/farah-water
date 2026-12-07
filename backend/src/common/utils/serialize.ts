@@ -124,7 +124,13 @@ type DeliveryRow = {
   createdAt: Date;
   customer?: { id: string; name: string; phone: string | null; address: string; latitude?: Prisma.Decimal | null; longitude?: Prisma.Decimal | null } | null;  worker?: { id: string; fullName: string; username: string } | null;
   company?: { id: string; name: string } | null;
-  office?: { id: string; name: string } | null;
+  office?: {
+    id: string;
+    name: string;
+    address?: string | null;
+    latitude?: Prisma.Decimal | null;
+    longitude?: Prisma.Decimal | null;
+  } | null;
   confirmedBy?: { id: string; fullName: string } | null;
 };
 
@@ -164,6 +170,9 @@ export function serializeDelivery(d: DeliveryRow) {
     workerUsername: d.worker?.username ?? null,
     companyName: d.company?.name ?? null,
     officeName: d.office?.name ?? null,
+    officeAddress: d.office?.address ?? null,
+    officeLatitude: d.office?.latitude == null ? null : Number(d.office.latitude),
+    officeLongitude: d.office?.longitude == null ? null : Number(d.office.longitude),
   };
 }
 

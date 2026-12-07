@@ -239,6 +239,11 @@ model Office {
   id        String   @id @default(uuid())
   companyId String
   name      String
+  /// Optional address / pin so a branch opens at the right building in Google
+  /// Maps. Null means "search by company + branch name" instead.
+  address   String?
+  latitude  Decimal? @db.Decimal(9, 6)
+  longitude Decimal? @db.Decimal(9, 6)
   sortOrder Int      @default(0)
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())

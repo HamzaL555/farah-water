@@ -26,7 +26,7 @@ const DELIVERY_RELATIONS = {
   customer: { select: { id: true, name: true, phone: true, address: true, latitude: true, longitude: true } },
   worker: { select: { id: true, fullName: true, username: true } },
   company: { select: { id: true, name: true } },
-  office: { select: { id: true, name: true } },
+  office: { select: { id: true, name: true, address: true, latitude: true, longitude: true } },
   confirmedBy: { select: { id: true, fullName: true } },
 } satisfies Prisma.DeliveryInclude;
 

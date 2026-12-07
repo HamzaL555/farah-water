@@ -41,6 +41,38 @@ export const rangePreset = z
 // Export commonly used schemas
 export const uuidParam = z.object({ id: z.string().uuid('Yanlış məlumat ID-si.') });
 
+/** /companies/:id/offices/:officeId - both ids are uuids. */
+export const officeParam = z.object({
+  id: z.string().uuid('Yanlış şirkət ID-si.'),
+  officeId: z.string().uuid('Yanlış ofis ID-si.'),
+});
+
+/**
+ * A branch address and its optional map pin. `latitude`/`longitude` must be
+ * inside the real coordinate range, otherwise the Maps link would open nowhere.
+ */
+const officeFields = {
+  address: z.string().trim().max(400).nullable().optional(),
+  latitude: z.coerce.number().min(-90).max(90).nullable().optional(),
+  longitude: z.coerce.number().min(-180).max(180).nullable().optional(),
+};
+
+export const createOfficeSchema = z.object({
+  name: z.string().trim().min(2, 'Ofis adı ən azı 2 simvol olmalıdır.').max(150),
+  ...officeFields,
+});
+
+export const updateOfficeSchema = z
+  .object({
+    name: z.string().trim().min(2, 'Ofis adı ən azı 2 simvol olmalıdır.').max(150).optional(),
+    isActive: z.boolean().optional(),
+    ...officeFields,
+  })
+  .refine((v) => Object.keys(v).length > 0, {
+    message: 'Heç nə dəyişmədi.',
+  });
+
+
 export const listAuditSchema = z.object({
   actorId: z.string().uuid().optional(),
   action: z.string().trim().max(80).optional(),
