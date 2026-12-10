@@ -85,6 +85,16 @@ enum DestinationType {
   COMPANY
 }
 
+/// Where an admin-created water request stands. PENDING: waiting for a worker.
+/// DELIVERED: a worker pressed "Çatdırdım" and a delivery row was created (its
+/// own confirmedAt says whether the stock has moved). CANCELLED: admin withdrew
+/// it before anyone delivered.
+enum OrderStatus {
+  PENDING
+  DELIVERED
+  CANCELLED
+}
+
 /// Customer bottle-deposit ledger. `DEPOSIT_IN` means the company received a
 /// deposit (and handed bottles over), `DEPOSIT_OUT` means money went back to
 /// the customer as bottles were returned. `ADJUSTMENT` is a signed correction.
@@ -137,6 +147,8 @@ model User {
   refreshTokens       RefreshToken[]
   deliveries          Delivery[]             @relation("DeliveryWorker")
   confirmedDeliveries Delivery[]             @relation("DeliveryConfirmedBy")
+  ordersCreated       Order[]                @relation("OrderCreatedBy")
+  ordersDelivered     Order[]                @relation("OrderDeliveredBy")
   corrections         DeliveryCorrection[]   @relation("CorrectionRequestedBy")
   approvedCorrections DeliveryCorrection[]   @relation("CorrectionApprovedBy")
   recordedPay         Payment[]              @relation("PaymentRecordedBy")
@@ -207,6 +219,7 @@ model Customer {
   deliveries Delivery[]
   payments   Payment[]
   deposits   CustomerDeposit[]
+  orders     Order[]
 
   @@index([name])
   @@index([address])
@@ -229,6 +242,7 @@ model Company {
 
   offices    Office[]
   deliveries Delivery[]
+  orders     Order[]
 
   @@map("companies")
 }
@@ -251,6 +265,7 @@ model Office {
 
   company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
   deliveries Delivery[]
+  orders     Order[]
 
   @@unique([companyId, name])
   @@index([companyId, sortOrder])
@@ -318,6 +333,7 @@ model Delivery {
   debtsAdj    DebtAdjustment[]
   corrections DeliveryCorrection[]
   inventory   InventoryTransaction[]
+  order       Order?
 
   @@index([workerId, deliveredAt])
   @@index([customerId, deliveredAt])
@@ -328,6 +344,60 @@ model Delivery {
   @@index([officeId])
   @@index([confirmedAt])
   @@map("deliveries")
+}
+
+// =============================== ORDERS ====================================
+
+/// An admin-created water request ("haraya su lazımdır") that workers see
+/// before it becomes a delivery. Fulfilling an order creates the normal
+/// Delivery row, so money, stock and reports stay in one place.
+///
+/// Address/pin is snapshotted here so the order keeps pointing where it was
+/// created even if the customer record is edited later. For a company order,
+/// the office pin/address is read through the relation instead.
+model Order {
+  id              String          @id @default(uuid())
+  destinationType DestinationType @default(HOME)
+
+  customerId   String?
+  customerName String
+  contactPhone String?
+  address      String?
+  latitude     Decimal? @db.Decimal(9, 6)
+  longitude    Decimal? @db.Decimal(9, 6)
+
+  companyId String?
+  officeId  String?
+
+  waterType   WaterType @default(FILTERED)
+  bottleCount Int
+  note        String?
+
+  status      OrderStatus @default(PENDING)
+  requestedAt DateTime    @default(now())
+
+  createdById   String
+  deliveredById String?
+  deliveredAt   DateTime?
+  deliveryId    String?   @unique
+  cancelledAt   DateTime?
+  cancelReason  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  company     Company?  @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  office      Office?   @relation(fields: [officeId], references: [id], onDelete: SetNull)
+  createdBy   User      @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  deliveredBy User?     @relation("OrderDeliveredBy", fields: [deliveredById], references: [id], onDelete: Restrict)
+  delivery    Delivery? @relation(fields: [deliveryId], references: [id], onDelete: SetNull)
+
+  @@index([status, requestedAt])
+  @@index([destinationType, status])
+  @@index([companyId, officeId])
+  @@index([customerId])
+  @@map("orders")
 }
 
 // ============================== PAYMENTS ===================================

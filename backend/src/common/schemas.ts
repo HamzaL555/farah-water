@@ -12,6 +12,7 @@ import {
   InventoryTxType,
   PaymentMethod,
   DebtAdjustmentType,
+  OrderStatus,
   WaterType,
   WorkerType,
   DestinationType,
@@ -554,4 +555,67 @@ export const updateSettingsSchema = z.object({
   defaultBottlePrice: z.coerce.number().min(0).max(1_000_000).optional(),
   dateFormat: z.string().trim().max(20).optional(),
   timezoneOffsetMinutes: z.coerce.number().int().min(-720).max(840).optional(),
+});
+
+// --------------------------------- orders --------------------------------
+
+/**
+ * An admin-created water request. A home order names the customer and an
+ * address (with an optional pin); a company order names the company office and
+ * takes its address/pin from there. Either way the location is complete before
+ * a worker can be sent to it.
+ */
+export const createOrderSchema = z
+  .object({
+    destinationType: z.nativeEnum(DestinationType).default(DestinationType.HOME),
+    customerId: z.string().uuid().optional(),
+    customerName: z.string().trim().max(150).optional(),
+    contactPhone: z.string().trim().max(30).optional(),
+    address: z.string().trim().max(400).optional(),
+    latitude: z.coerce.number().min(-90).max(90).optional(),
+    longitude: z.coerce.number().min(-180).max(180).optional(),
+    companyId: z.string().uuid().optional(),
+    officeId: z.string().uuid().optional(),
+    waterType: z.nativeEnum(WaterType).default(WaterType.FILTERED),
+    bottleCount: z.coerce.number().int().min(1, 'Bidon sayı ən azı 1 olmalıdır.').max(10000),
+    note: z.string().trim().max(1000).optional(),
+  })
+  .refine(
+    (d) => d.destinationType !== DestinationType.COMPANY || Boolean(d.companyId && d.officeId),
+    { message: 'Şirkət sifarişində şirkət və ofis seçilməlidir.', path: ['officeId'] },
+  )
+  .refine(
+    (d) => d.destinationType !== DestinationType.HOME || Boolean(d.address && d.address.length >= 3),
+    { message: 'Ev sifarişində ünvan ən azı 3 simvol olmalıdır.', path: ['address'] },
+  )
+  .refine(
+    (d) =>
+      d.destinationType === DestinationType.COMPANY ||
+      Boolean(d.customerId) ||
+      Boolean(d.customerName && d.customerName.trim().length >= 2),
+    { message: 'Müştərinin adı və ya müştəri seçilməlidir.', path: ['customerName'] },
+  )
+  // A lone latitude would put the pin on the equator; both or neither.
+  .refine((d) => (d.latitude == null) === (d.longitude == null), {
+    message: 'Xəritə nöqtəsi üçün həm en, həm də uzunluq yazılmalıdır.',
+    path: ['longitude'],
+  });
+
+export const listOrdersSchema = z.object({
+  status: z.nativeEnum(OrderStatus).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: intFromQuery(1, 100000),
+  pageSize: intFromQuery(1, 100),
+});
+
+/** Bottles actually handed over may differ from the request; the worker says. */
+export const fulfillOrderSchema = z
+  .object({
+    bottleCount: z.coerce.number().int().min(1).max(10000).optional(),
+    note: z.string().trim().max(500).optional(),
+  })
+  .default({});
+
+export const cancelOrderSchema = z.object({
+  reason: z.string().trim().min(3, 'Ləğv səbəbi yazılmalıdır.').max(500),
 });

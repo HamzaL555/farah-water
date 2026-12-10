@@ -235,6 +235,20 @@
     EXPENSE: { label: 'Xərc', cls: 'badge-unpaid' },
     BALANCE: { label: 'Balans', cls: 'badge-partial' },
     DELIVERY: { label: 'Çatdırılma', cls: 'badge-filtered' },
+    ORDER: { label: 'Sifariş', cls: 'badge-warn' },
+  };
+
+  /**
+   * The order lifecycle, shown next to every row.
+   *
+   * DELIVERED is not the same as "stock confirmed": an order becomes a delivery
+   * the moment the worker taps "Çatdırdım", but the bottles may not have been
+   * issued yet, so the confirmation is shown as its own badge column.
+   */
+  var ORDER_STATUS = {
+    PENDING: { label: 'Gözləyir', cls: 'badge-warn' },
+    DELIVERED: { label: 'Çatdırıldı', cls: 'badge-paid' },
+    CANCELLED: { label: 'Ləğv edildi', cls: 'badge-muted' },
   };
 
   // ----------------------------------------------------------- network --
@@ -434,6 +448,7 @@
     { id: 'companies', icon: '🏢', label: 'Şirkətlər', roles: ['ADMIN'] },
     { id: 'deposits',  icon: '💧', label: 'Depozitlər', roles: ['ADMIN'] },
     { id: 'deliveries',icon: '🚚', label: 'Çatdırılmalar', roles: ['ADMIN', 'WORKER'] },
+    { id: 'orders',    icon: '📋', label: 'Sifarişlər', roles: ['ADMIN', 'WORKER'] },
     { id: 'debts',     icon: '⚠️', label: 'Borclar',   roles: ['ADMIN', 'WORKER'] },
     { id: 'prices',    icon: '💵', label: 'Qiymətlər', roles: ['ADMIN', 'WORKER'] },
     { id: 'expenses',  icon: '🧾', label: 'Xərclər',   roles: ['ADMIN'] },
@@ -872,6 +887,7 @@
     if (page === 'companies') return pageCompanies(view);
     if (page === 'deposits') return pageDeposits(view);
     if (page === 'deliveries') return pageDeliveries(view);
+    if (page === 'orders') return pageOrders(view);
     if (page === 'debts') return pageDebts(view);
     if (page === 'prices') return pagePrices(view);
     if (page === 'expenses') return pageExpenses(view);
@@ -2862,6 +2878,496 @@ function newDeliveryForm() {
           if (sel) sel.innerHTML = '<option value="">İşçi siyahısı yüklənmədi</option>';
         });
     }
+  }
+
+  // ------------------------------------------------------------ orders --
+  function orderStatusBadge(s) {
+    var st = ORDER_STATUS[s] || { label: s || '—', cls: 'badge-muted' };
+    return '<span class="badge ' + st.cls + '">' + esc(st.label) + '</span>';
+  }
+
+  /**
+   * Where the map button for an order points.
+   *
+   * The order keeps its own address/pin snapshot. A company order uses its
+   * branch, exactly like a company delivery, so a pin saved on the office is
+   * what the driver navigates to.
+   */
+  function orderMapTarget(o) {
+    if (o.destinationType === 'COMPANY') {
+      var label = [o.companyName, o.officeName].filter(Boolean).join(' ');
+      return [o.officeAddress || (label ? label + ', Bakı' : ''), o.officeLatitude, o.officeLongitude];
+    }
+    return [o.address, o.latitude, o.longitude];
+  }
+
+  function orderLocationCell(o) {
+    if (o.destinationType === 'COMPANY') {
+      return '<strong>' + esc(o.officeName || 'Şirkət ofisi') + '</strong>' +
+        (o.companyName ? '<div class="small muted">' + esc(o.companyName) + '</div>' : '') +
+        (o.officeAddress ? '<div class="small muted">' + esc(o.officeAddress) + '</div>' : '');
+    }
+    return 'Ev' + (o.address ? '<div class="small muted">' + esc(o.address) + '</div>' : '');
+  }
+
+  /**
+   * The shared request list.
+   *
+   * An admin writes where water is wanted; every worker sees the pending rows
+   * (so whoever is closest can take one) and, after delivering, only their own
+   * history. The server enforces that split, this page just paints it.
+   */
+  async function pageOrders(view) {
+    var s = $('#ord-s') ? $('#ord-s').value.trim() : '';
+    var st = $('#ord-status') ? $('#ord-status').value : '';
+    var url = '/orders?pageSize=100';
+    if (s) url += '&search=' + encodeURIComponent(s);
+    if (st) url += '&status=' + st;
+
+    var data = await api('GET', url);
+
+    var rows = data.items.map(function (o) {
+      var mt = orderMapTarget(o);
+      var confirmCell = o.status === 'DELIVERED'
+        ? (o.deliveryConfirmedAt
+            ? '<span class="badge badge-paid">Təsdiqləndi</span>'
+            : '<span class="badge badge-warn">Stok gözləyir</span>')
+        : '—';
+      var actions =
+        '<button class="btn btn-outline btn-sm" data-order-open="' + o.id + '">Aç</button> ' +
+        mapButton(mt[0], mt[1], mt[2], '📍');
+      if (o.status === 'PENDING') {
+        actions += ' <button class="btn btn-primary btn-sm" data-order-fulfil="' + o.id + '">Çatdırdım</button>';
+        if (isAdmin()) {
+          actions += ' <button class="btn btn-outline btn-sm" data-order-cancel="' + o.id + '">Ləğv et</button>';
+        }
+      }
+      return [
+        date(o.requestedAt) +
+          '<div class="small muted">' + esc(dateTime(o.requestedAt).slice(11)) + '</div>',
+        orderLocationCell(o),
+        esc(o.customerName || '—') +
+          (o.contactPhone ? '<div class="small muted">' + esc(o.contactPhone) + '</div>' : ''),
+        esc(WATER[o.waterType] || o.waterType || '—'),
+        String(o.bottleCount || 0),
+        orderStatusBadge(o.status),
+        confirmCell,
+        esc(o.deliveredByName || '—') +
+          (o.deliveredAt ? '<div class="small muted">' + dateTime(o.deliveredAt) + '</div>' : ''),
+        actions,
+      ];
+    });
+
+    view.innerHTML =
+      '<div class="toolbar">' +
+        '<input id="ord-s" class="grow" placeholder="Müştəri, ünvan, telefon, şirkət, ofis" value="' + esc(s) + '" />' +
+        '<select id="ord-status">' +
+          '<option value="">Bütün sifarişlər</option>' +
+          '<option value="PENDING"' + (st === 'PENDING' ? ' selected' : '') + '>Gözləyən</option>' +
+          '<option value="DELIVERED"' + (st === 'DELIVERED' ? ' selected' : '') + '>' +
+            (isAdmin() ? 'Çatdırılan' : 'Mənim çatdırdıqlarım') + '</option>' +
+          (isAdmin() ? '<option value="CANCELLED"' + (st === 'CANCELLED' ? ' selected' : '') + '>Ləğv edilən</option>' : '') +
+        '</select>' +
+        '<button class="btn btn-secondary" id="ord-go">Filtr et</button>' +
+        '<div style="flex:1"></div>' +
+        (isAdmin() ? '<button class="btn btn-primary" id="ord-add">+ Yeni sifariş</button>' : '') +
+      '</div>' +
+      (isAdmin()
+        ? '<div class="alert alert-info small">Admin sifarişi ünvanı ilə birlikdə yazır. İşçi öz panelində ' +
+          'gözləyən sifarişləri görür və “Çatdırdım” düyməsi ilə çatdırılmaya çevirir.</div>'
+        : '<div class="alert alert-info small">Gözləyən bütün sifarişlər burada görünür. Çatdırdıqda ' +
+          '“Çatdırdım” düyməsini basın — sifariş avtomatik çatdırılmaya düşəcək və admin görəcək.</div>') +
+      panel('Sifarişlər (cəmi ' + data.total + ')', '',
+        table([
+          { label: 'Tarix' }, { label: 'Hara' }, { label: 'Müştəri' }, { label: 'Su' },
+          { label: 'Bidon', num: true }, { label: 'Status' }, { label: 'Stok təsdiqi' },
+          { label: 'Çatdıran' }, { label: '', cls: 'actions' },
+        ], rows, st === 'PENDING' ? 'Gözləyən sifariş yoxdur.' : 'Sifariş yoxdur.'), true);
+
+    $('#ord-go').addEventListener('click', function () { navigate('orders'); });
+    $('#ord-s').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') navigate('orders');
+    });
+    $('#ord-status').addEventListener('change', function () { navigate('orders'); });
+    if ($('#ord-add')) $('#ord-add').addEventListener('click', openOrderForm);
+
+    var byId = {};
+    data.items.forEach(function (o) { byId[o.id] = o; });
+
+    $$('#view [data-order-open]').forEach(function (b) {
+      b.addEventListener('click', function () { openOrder(byId[b.dataset.orderOpen]); });
+    });
+    $$('#view [data-order-fulfil]').forEach(function (b) {
+      b.addEventListener('click', function () { orderFulfilForm(byId[b.dataset.orderFulfil]); });
+    });
+    $$('#view [data-order-cancel]').forEach(function (b) {
+      b.addEventListener('click', function () { orderCancelForm(byId[b.dataset.orderCancel]); });
+    });
+  }
+
+  /** Order details: location, what was asked, who took it and where it went. */
+  function openOrder(o) {
+    if (!o) return;
+    var mt = orderMapTarget(o);
+    var addressLabel = o.destinationType === 'COMPANY'
+      ? (o.officeAddress || [o.companyName, o.officeName].filter(Boolean).join(' '))
+      : o.address;
+    var statusLine = orderStatusBadge(o.status);
+    if (o.status === 'DELIVERED') {
+      statusLine += ' · ' + (o.deliveryConfirmedAt
+        ? '<span class="badge badge-paid">stok təsdiqləndi</span>'
+        : '<span class="badge badge-warn">stok təsdiqi gözləyir</span>');
+    }
+    var canFulfil = o.status === 'PENDING';
+
+    openModal('Sifariş · ' + dateTime(o.requestedAt),
+      '<dl class="kv">' +
+        '<dt>Müştəri</dt><dd>' + esc(o.customerName || '—') + '</dd>' +
+        (o.contactPhone ? '<dt>Telefon</dt><dd>' + esc(o.contactPhone) + '</dd>' : '') +
+        '<dt>Hara</dt><dd>' + (o.destinationType === 'COMPANY'
+          ? esc([o.companyName, o.officeName].filter(Boolean).join(' — '))
+          : 'Ev') + '</dd>' +
+        '<dt>Ünvan</dt><dd>' + mapsLink(addressLabel, mt[1], mt[2]) + '</dd>' +
+        '<dt>Su</dt><dd>' + esc(WATER_FULL[o.waterType] || o.waterType) + '</dd>' +
+        '<dt>Bidon sayı</dt><dd>' + o.bottleCount + '</dd>' +
+        '<dt>Status</dt><dd>' + statusLine + '</dd>' +
+        '<dt>Sifarışı yazan</dt><dd>' + esc(o.createdByName || '—') + '</dd>' +
+        (o.deliveredByName
+          ? '<dt>Çatdıran</dt><dd>' + esc(o.deliveredByName) +
+            (o.deliveredAt ? ' · ' + dateTime(o.deliveredAt) : '') + '</dd>'
+          : '') +
+        (o.deliveryId
+          ? '<dt>Çatdırılma</dt><dd><button class="btn btn-outline btn-sm" data-order-delivery="' +
+            o.deliveryId + '">Çatdırılmanı aç</button></dd>'
+          : '') +
+        (o.cancelReason ? '<dt>Ləğv səbəbi</dt><dd>' + esc(o.cancelReason) + '</dd>' : '') +
+        (o.note ? '<dt>Qeyd</dt><dd>' + esc(o.note) + '</dd>' : '') +
+      '</dl>' +
+      (canFulfil
+        ? '<div class="alert alert-info">Bu sifariş hələ çatdırılmayıb. “Çatdırdım” düyməsi normal ' +
+          'çatdırılma yaradır; bidonlar stokdan da çıxarılır.</div>'
+        : '') +
+      '<div class="toolbar" style="margin:0 0 12px">' +
+        mapButton(mt[0], mt[1], mt[2], '📍 Google Maps marşrutu') +
+        (o.contactPhone
+          ? '<a class="btn btn-outline btn-sm" href="tel:' + esc(o.contactPhone) + '">📞 ' + esc(o.contactPhone) + '</a>'
+          : '') +
+      '</div>',
+      [
+        { label: 'Bağla', kind: 'outline' },
+        ...(canFulfil
+          ? [{ label: 'Çatdırdım', kind: 'primary', onClick: function () { closeModal(); orderFulfilForm(o); } }]
+          : []),
+        ...(isAdmin() && canFulfil
+          ? [{ label: 'Ləğv et', kind: 'outline', onClick: function () { closeModal(); orderCancelForm(o); } }]
+          : []),
+      ]);
+
+    var dlink = $('#modal-body [data-order-delivery]');
+    if (dlink) {
+      dlink.addEventListener('click', function () {
+        closeModal();
+        openDelivery(dlink.dataset.orderDelivery);
+      });
+    }
+  }
+
+  /**
+   * "I have delivered it."
+   *
+   * The count is editable because the driver may have handed over a different
+   * number than requested. One tap creates the delivery, and the server tries
+   * to confirm its stock in the same request; if the worker has no bottles
+   * issued yet the delivery is still saved, and the row says so instead of
+   * pretending nothing happened.
+   */
+  function orderFulfilForm(o) {
+    if (!o) return;
+    var mt = orderMapTarget(o);
+    var addressLabel = o.destinationType === 'COMPANY'
+      ? (o.officeAddress || [o.companyName, o.officeName].filter(Boolean).join(' '))
+      : o.address;
+    openModal('Sifarişi çatdır',
+      '<dl class="kv">' +
+        '<dt>Müştəri</dt><dd>' + esc(o.customerName || '—') + '</dd>' +
+        '<dt>Ünvan</dt><dd>' + mapsLink(addressLabel, mt[1], mt[2]) + '</dd>' +
+        '<dt>Su</dt><dd>' + esc(WATER_FULL[o.waterType] || o.waterType) + '</dd>' +
+        '<dt>Sifariş</dt><dd>' + o.bottleCount + ' bidon</dd>' +
+      '</dl>' +
+      '<div class="alert alert-info">Təsdiqədək bidonlar sizin balansınızdan çıxmır. ' +
+        '“Çatdırdım” basdıqda sifariş çatdırılmaya çevrilir və admin bunu dərhal görür.</div>' +
+      moneyField('of-count', 'Çatdırılan bidon sayı', String(o.bottleCount)) +
+      textField('of-note', 'Qeyd (istəyə bağlı)', o.note || '', { multiline: true }),
+      [
+        { label: 'İmtina', kind: 'outline' },
+        { label: 'Çatdırdım', kind: 'primary', onClick: function () {
+          var count = parseInt($('#of-count').value, 10) || 0;
+          if (count < 1) throw new Error('Bidon sayı ən azı 1 olmalıdır.');
+          return api('POST', '/orders/' + o.id + '/fulfill', {
+            bottleCount: count,
+            note: $('#of-note').value.trim() || undefined,
+          }).then(function (r) {
+            closeModal();
+            if (r && r.confirmed) {
+              toast('Sifariş çatdırıldı, çatdırılma yaradıldı və bidonlar stokdan çıxdı.', 'ok');
+            } else {
+              toast('Sifariş çatdırıldı və adminə göründü. Stok təsdiqi gözləyir' +
+                (r && r.confirmError ? ': ' + r.confirmError : '.'), 'ok');
+            }
+            navigate('orders');
+          });
+        } },
+      ]);
+  }
+
+  /** Admin only: withdraw a request that nobody has delivered yet. */
+  function orderCancelForm(o) {
+    if (!o) return;
+    openModal('Sifarişi ləğv et',
+      '<div class="alert alert-info">' + esc(o.customerName || 'Sifariş') + ' üçün ' +
+        o.bottleCount + ' bidon ' + esc(WATER_FULL[o.waterType] || o.waterType) +
+        ' sifarişi ləğv ediləcək. Bu, artıq yaradılmış çatdırılmaya toxunmur.</div>' +
+      textField('oc-reason', 'Ləğv səbəbi', ''),
+      [
+        { label: 'İmtina', kind: 'outline' },
+        { label: 'Ləğv et', kind: 'danger', onClick: function () {
+          var reason = $('#oc-reason').value.trim();
+          if (reason.length < 3) throw new Error('Ləğv səbəbi yazılmalıdır (ən azı 3 hərf).');
+          return api('POST', '/orders/' + o.id + '/cancel', { reason: reason })
+            .then(function () {
+              closeModal();
+              toast('Sifariş ləğv edildi.', 'ok');
+              navigate('orders');
+            });
+        } },
+      ]);
+  }
+
+  /**
+   * Admin-only order form: who/where, which water and how many bottles.
+   *
+   * Home orders accept a customer lookup (which fills the address and pin) or a
+   * free-typed name. Company orders pick a company and office, and the office's
+   * saved address/pin is what the worker will navigate to.
+   */
+  function openOrderForm() {
+    var companies = [];
+    var dest = 'HOME';
+
+    function companyOptions() {
+      return companies.map(function (c) {
+        return '<option value="' + c.id + '">' + esc(c.name) + '</option>';
+      }).join('');
+    }
+
+    function officeOptions(companyId) {
+      var c = companies.filter(function (x) { return x.id === companyId; })[0];
+      if (!c || !c.offices.length) return '<option value="">Bu şirkətdə ofis yoxdur</option>';
+      return c.offices.map(function (o) {
+        return '<option value="' + o.id + '">' + esc(o.name) + '</option>';
+      }).join('');
+    }
+
+    function currentWater() {
+      var on = $('#of-water-seg .is-on');
+      return on ? on.dataset.v : 'FILTERED';
+    }
+
+    openModal('Yeni sifariş',
+      '<div class="field"><span class="field-label">Su</span>' +
+        '<div class="seg" id="of-water-seg">' +
+          '<button type="button" class="seg-btn is-on" data-v="FILTERED">Filtr suyu</button>' +
+          '<button type="button" class="seg-btn" data-v="SPRING">Bulaq suyu</button>' +
+        '</div></div>' +
+
+      '<div class="field"><span class="field-label">Hara</span>' +
+        '<div class="seg" id="of-dest-seg">' +
+          '<button type="button" class="seg-btn is-on" data-v="HOME">Ev</button>' +
+          '<button type="button" class="seg-btn" data-v="COMPANY">Şirkət</button>' +
+        '</div></div>' +
+
+      '<div id="of-company-wrap" hidden>' +
+        '<label class="field"><span class="field-label">Şirkət</span>' +
+          '<select id="of-company">' + companyOptions() + '</select></label>' +
+        '<label class="field"><span class="field-label">Ofis</span>' +
+          '<select id="of-office">' + officeOptions(companies[0] && companies[0].id) + '</select></label>' +
+        '<div id="of-office-map" class="small" style="margin:-6px 0 10px"></div>' +
+      '</div>' +
+
+      '<div id="of-home-wrap">' +
+        '<label class="field"><span class="field-label">Müştəri axtarışı (ad və ya telefon)</span>' +
+          '<input id="of-search" placeholder="Axtar…" /></label>' +
+        '<div id="of-results" class="small"></div>' +
+        '<div id="of-picked" class="alert alert-ok" hidden></div>' +
+        textField('of-name', 'Müştərinin adı', '') +
+        textField('of-addr', 'Ünvan', '', { multiline: true }) +
+        textField('of-phone', 'Telefon (istəyə bağlı)', '') +
+        '<div class="toolbar" style="margin:0 0 10px">' +
+          '<div class="grow">' + textField('of-lat', 'En dairəsi (istəyə bağlı)', '') + '</div>' +
+          '<div class="grow">' + textField('of-lng', 'Uzunluq (istəyə bağlı)', '') + '</div>' +
+        '</div>' +
+        '<div id="of-map" class="small" style="margin:-6px 0 10px"></div>' +
+      '</div>' +
+
+      moneyField('of-qty', 'Bidon sayı', '') +
+      textField('of-order-note', 'Qeyd (istəyə bağlı)', '', { multiline: true }),
+      [
+        { label: 'Ləğv et', kind: 'outline' },
+        { label: 'Sifarişi yarat', kind: 'primary', onClick: function () {
+          var count = parseInt($('#of-qty').value, 10) || 0;
+          if (count < 1) throw new Error('Bidon sayı ən azı 1 olmalıdır.');
+
+          var body = {
+            destinationType: dest,
+            waterType: currentWater(),
+            bottleCount: count,
+            note: $('#of-order-note').value.trim() || undefined,
+          };
+
+          if (dest === 'COMPANY') {
+            body.companyId = $('#of-company').value || undefined;
+            body.officeId = $('#of-office').value || undefined;
+            if (!body.companyId || !body.officeId) {
+              throw new Error('Şirkət və ofis seçilməlidir.');
+            }
+          } else {
+            var picked = $('#of-picked').dataset.id || '';
+            var name = $('#of-name').value.trim();
+            var addr = $('#of-addr').value.trim();
+            if (addr.length < 3) throw new Error('Ünvan yazılmalıdır (ən azı 3 simvol).');
+            if (!picked && name.length < 2) {
+              throw new Error('Müştərinin adını yazın və ya axtarışdan seçin.');
+            }
+            body.customerId = picked || undefined;
+            body.customerName = name || undefined;
+            body.address = addr;
+            body.contactPhone = $('#of-phone').value.trim() || undefined;
+
+            var lat = $('#of-lat').value.trim();
+            var lng = $('#of-lng').value.trim();
+            if ((lat === '') !== (lng === '')) {
+              throw new Error('Xəritə nöqtəsi üçün həm en, həm də uzunluq yazılmalıdır.');
+            }
+            if (lat !== '') {
+              if (isNaN(Number(lat)) || isNaN(Number(lng))) {
+                throw new Error('Xəritə nöqtəsi rəqəmlərlə yazılmalıdır.');
+              }
+              body.latitude = Number(lat);
+              body.longitude = Number(lng);
+            }
+          }
+
+          return api('POST', '/orders', body).then(function () {
+            closeModal();
+            toast('Sifariş yaradıldı. İşçilər artıq onu görür.', 'ok');
+            navigate('orders');
+          });
+        } },
+      ]);
+
+    $('#of-water-seg').addEventListener('click', function (e) {
+      var b = e.target.closest('.seg-btn');
+      if (!b) return;
+      $$('#of-water-seg .seg-btn').forEach(function (x) { x.classList.toggle('is-on', x === b); });
+    });
+    $('#of-dest-seg').addEventListener('click', function (e) {
+      var b = e.target.closest('.seg-btn');
+      if (!b) return;
+      $$('#of-dest-seg .seg-btn').forEach(function (x) { x.classList.toggle('is-on', x === b); });
+      dest = b.dataset.v;
+      $('#of-company-wrap').hidden = dest !== 'COMPANY';
+      $('#of-home-wrap').hidden = dest !== 'HOME';
+    });
+
+    function officeMapLine() {
+      var el = $('#of-office-map');
+      if (!el) return;
+      var cid = $('#of-company').value;
+      var oid = $('#of-office') ? $('#of-office').value : '';
+      var c = companies.filter(function (x) { return x.id === cid; })[0];
+      var o = c && c.offices.filter(function (x) { return x.id === oid; })[0];
+      if (!c || !o) { el.innerHTML = ''; return; }
+      var label = c.name + (o.name === 'Baş ofis' ? '' : ' — ' + o.name);
+      el.innerHTML = '<a target="_blank" rel="noopener" href="' + officeMapsUrl(c.name, o) + '">' +
+        '📍 ' + esc(label) + ' — Google Maps-də aç</a>';
+    }
+
+    function refreshOrderMap() {
+      var el = $('#of-map');
+      if (!el) return;
+      var a = $('#of-addr').value.trim();
+      var la = $('#of-lat').value.trim();
+      var ln = $('#of-lng').value.trim();
+      el.innerHTML = mapsQuery(a, la, ln)
+        ? '<a target="_blank" rel="noopener" href="' + mapsRouteUrl(a, la, ln) + '">📍 Bu ünvanı xəritədə aç</a>'
+        : '';
+    }
+
+    $('#of-company').addEventListener('change', function () {
+      $('#of-office').innerHTML = officeOptions(this.value);
+      officeMapLine();
+    });
+    $('#of-office').addEventListener('change', officeMapLine);
+    officeMapLine();
+    $('#of-addr').addEventListener('input', refreshOrderMap);
+    $('#of-lat').addEventListener('input', refreshOrderMap);
+    $('#of-lng').addEventListener('input', refreshOrderMap);
+
+    api('GET', '/companies')
+      .then(function (rows) {
+        companies = rows;
+        if (!companies.length) {
+          $('#of-company').innerHTML = '<option value="">Şirkət yoxdur</option>';
+          $('#of-office').innerHTML = '';
+          return;
+        }
+        $('#of-company').innerHTML = companyOptions();
+        $('#of-office').innerHTML = officeOptions(companies[0].id);
+        officeMapLine();
+      })
+      .catch(function (e) {
+        $('#of-company').innerHTML = '<option value="">Yüklənə bilmədi</option>';
+        toast(e.message, 'err');
+      });
+
+    var timer = null;
+    $('#of-search').addEventListener('input', function (e) {
+      var v = e.target.value.trim();
+      clearTimeout(timer);
+      if (v.length < 2) { $('#of-results').innerHTML = ''; return; }
+      timer = setTimeout(function () {
+        api('GET', '/customers?search=' + encodeURIComponent(v) + '&pageSize=6')
+          .then(function (d) {
+            $('#of-results').innerHTML = d.items.length
+              ? d.items.map(function (c) {
+                  return '<div><a href="#" data-cid="' + c.id + '" data-cname="' + esc(c.name) +
+                    '" data-caddr="' + esc(c.address || '') + '" data-cphone="' + esc(c.phone || '') +
+                    '" data-clat="' + (c.latitude == null ? '' : c.latitude) +
+                    '" data-clng="' + (c.longitude == null ? '' : c.longitude) +
+                    '" style="display:block;padding:5px 0">' + esc(c.name) +
+                    (c.phone ? ' · ' + esc(c.phone) : '') + '</a></div>';
+                }).join('')
+              : '<span class="muted">Tapılmadı — adı əl ilə yazın.</span>';
+            $$('#of-results a').forEach(function (a) {
+              a.addEventListener('click', function (ev) {
+                ev.preventDefault();
+                $('#of-picked').hidden = false;
+                $('#of-picked').dataset.id = a.dataset.cid;
+                $('#of-picked').innerHTML = 'Seçilib: <strong>' + esc(a.dataset.cname) + '</strong>';
+                $('#of-results').innerHTML = '';
+                $('#of-search').value = '';
+                $('#of-name').value = a.dataset.cname;
+                if (a.dataset.caddr) $('#of-addr').value = a.dataset.caddr;
+                if (a.dataset.cphone) $('#of-phone').value = a.dataset.cphone;
+                $('#of-lat').value = a.dataset.clat || '';
+                $('#of-lng').value = a.dataset.clng || '';
+                refreshOrderMap();
+              });
+            });
+          })
+          .catch(function () {});
+      }, 250);
+    });
   }
 
   // ------------------------------------------------------------- debts --

@@ -11,6 +11,7 @@ import { usersRouter } from './users/users.routes';
 import { customersRouter } from './customers/customers.routes';
 import { companiesRouter } from './companies/companies.routes';
 import { deliveriesRouter } from './deliveries/deliveries.routes';
+import { ordersRouter } from './orders/orders.routes';
 import { paymentsRouter } from './payments/payments.routes';
 import { debtsRouter } from './debts/debts.routes';
 import { inventoryRouter } from './inventory/inventory.routes';
@@ -82,6 +83,7 @@ export function createApp(): Express {
   api.use('/customers', customersRouter);
   api.use('/companies', companiesRouter);
   api.use('/deliveries', deliveriesRouter);
+api.use('/orders', ordersRouter);
   api.use('/payments', paymentsRouter);
   api.use('/debts', debtsRouter);
   api.use('/inventory', inventoryRouter);

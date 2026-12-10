@@ -5,7 +5,7 @@ import { paginate } from '../common/utils/serialize';
 import { resolveRange, DateRangePreset } from '../common/utils/date';
 import type { Actor } from '../deliveries/delivery.service';
 
-export type NotificationKind = 'STOCK' | 'DEPOSIT' | 'PRICE' | 'EXPENSE' | 'BALANCE' | 'DELIVERY';
+export type NotificationKind = 'STOCK' | 'DEPOSIT' | 'PRICE' | 'EXPENSE' | 'BALANCE' | 'DELIVERY' | 'ORDER';
 
 export interface CreateNotificationInput {
   /** Ignored: notifications always fan out to every active admin. Kept so the
