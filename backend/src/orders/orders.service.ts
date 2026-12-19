@@ -6,6 +6,7 @@ import { paginate, serializeDelivery } from '../common/utils/serialize';
 import { createNotification } from '../notifications/notification.service';
 import type { Actor } from '../deliveries/delivery.service';
 import { confirmDelivery, createDelivery } from '../deliveries/delivery.service';
+import { applyOrderDeposit } from './order-deposit.service';
 
 const ORDER_INCLUDE = {
   customer: { select: { id: true, name: true, phone: true } },
@@ -38,6 +39,8 @@ export function serializeOrder(o: OrderRow) {
     waterType: o.waterType,
     bottleCount: o.bottleCount,
     note: o.note ?? null,
+    useDeposit: o.useDeposit,
+    depositApplied: Number(o.depositApplied),
     status: o.status,
     requestedAt: o.requestedAt,
     createdByName: o.createdBy.fullName,
@@ -64,6 +67,8 @@ export interface CreateOrderInput {
   waterType?: WaterType;
   bottleCount: number;
   note?: string;
+  /** HOME + customerId only: settle from the customer's deposit on delivery. */
+  useDeposit?: boolean;
 }
 
 /** Admin only: write down a place that asked for water. */
@@ -73,6 +78,9 @@ export async function createOrder(input: CreateOrderInput, actor: Actor, req?: n
   }
 
   const destinationType = input.destinationType ?? DestinationType.HOME;
+  if (input.useDeposit && destinationType !== DestinationType.HOME) {
+    throw badRequest('Depozitdən istifadə yalnız müştəriyə bağlı ev sifarişində mümkündür.');
+  }
   let customerId: string | null = input.customerId ?? null;
   let customerName = input.customerName?.trim() ?? '';
   let contactPhone = input.contactPhone?.trim() || null;
@@ -120,6 +128,9 @@ export async function createOrder(input: CreateOrderInput, actor: Actor, req?: n
         longitude = Number(customer.longitude);
       }
     }
+    if (input.useDeposit && !customerId) {
+      throw badRequest('Depozitdən istifadə üçün sifariş seçilmiş müştəriyə bağlı olmalıdır.');
+    }
     if (customerName.length < 2) throw badRequest('Müştərinin adı və ya müştəri seçilməlidir.');
   }
 
@@ -137,6 +148,7 @@ export async function createOrder(input: CreateOrderInput, actor: Actor, req?: n
       waterType: input.waterType ?? WaterType.FILTERED,
       bottleCount: input.bottleCount,
       note: input.note?.trim() || null,
+      useDeposit: Boolean(input.useDeposit),
       createdById: actor.id,
     },
     include: ORDER_INCLUDE,
@@ -154,6 +166,7 @@ export async function createOrder(input: CreateOrderInput, actor: Actor, req?: n
       address: row.address,
       bottleCount: row.bottleCount,
       waterType: row.waterType,
+      useDeposit: row.useDeposit,
     },
     req,
   });
@@ -247,8 +260,14 @@ export async function fulfillOrder(id: string, input: FulfillOrderInput, actor: 
       where: { id: order.deliveryId },
       include: { customer: { select: { id: true, name: true, phone: true, address: true, latitude: true, longitude: true } }, worker: { select: { id: true, fullName: true, username: true } }, company: { select: { id: true, name: true } }, office: { select: { id: true, name: true, address: true, latitude: true, longitude: true } }, confirmedBy: { select: { id: true, fullName: true } } },
     });
+    // A retried "Çatdırdım" after the stock was fixed and confirmed must still
+    // settle the deposit the admin asked for when creating the order.
+    if (order.useDeposit && Number(order.depositApplied) === 0 && delivery?.confirmedAt) {
+      await applyOrderDeposit(order.id, actor);
+    }
+    const refreshed = await prisma.order.findUniqueOrThrow({ where: { id }, include: ORDER_INCLUDE });
     return {
-      order: serializeOrder(order),
+      order: serializeOrder(refreshed),
       delivery: delivery ? serializeDelivery(delivery as never) : null,
       duplicate: true,
       confirmed: Boolean(delivery?.confirmedAt),
@@ -309,6 +328,18 @@ export async function fulfillOrder(id: string, input: FulfillOrderInput, actor: 
     }
   }
 
+  // If the admin asked to settle this order from the customer's deposit, do it
+  // now that the delivery is confirmed and its price is known. A delivery
+  // whose stock could not be confirmed yet keeps depositApplied = 0; the
+  // deposit is applied when the confirmation later succeeds.
+  let depositApplied = 0;
+  if (confirmed && order.useDeposit) {
+    const deposit = await applyOrderDeposit(order.id, actor);
+    depositApplied = deposit.applied;
+  }
+
+  const finalOrder = await prisma.order.findUniqueOrThrow({ where: { id }, include: ORDER_INCLUDE });
+
   await audit({
     actorId: actor.id,
     actorName: actor.fullName,
@@ -322,6 +353,7 @@ export async function fulfillOrder(id: string, input: FulfillOrderInput, actor: 
       deliveryId,
       bottleCount,
       confirmed,
+      depositApplied,
     },
     req,
   });
@@ -335,7 +367,8 @@ export async function fulfillOrder(id: string, input: FulfillOrderInput, actor: 
     title: 'Sifariş çatdırıldı',
     message:
       `${order.customerName}: ${bottleCount} bidon ${order.waterType === WaterType.SPRING ? 'bulaq' : 'filtr'} su. ` +
-      `Çatdırılma qeydə alındı${confirmed ? ' və stokdan çıxdı' : ', stok təsdiqi gözləyir'}.`,
+      `Çatdırılma qeydə alındı${confirmed ? ' və stokdan çıxdı' : ', stok təsdiqi gözləyir'}.` +
+      (depositApplied > 0 ? ` Depozitdən ${depositApplied.toFixed(2)} AZN ödənildi.` : ''),
     waterType: order.waterType,
     bottleCount,
     note,
@@ -343,11 +376,12 @@ export async function fulfillOrder(id: string, input: FulfillOrderInput, actor: 
   });
 
   return {
-    order: serializeOrder(after),
+    order: serializeOrder(finalOrder),
     delivery: result.delivery,
     duplicate: result.duplicate,
     confirmed,
     confirmError,
+    depositApplied,
   };
 }
 

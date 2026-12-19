@@ -41,6 +41,7 @@ const TABLES = [
   'inventory_balances',
   'debt_adjustments',
   'payments',
+  'orders',
   'delivery_corrections',
   'deliveries',
   'customer_deposits',
@@ -63,7 +64,7 @@ export async function resetDb(): Promise<void> {
 /** Clears transactional state between tests but keeps the user fixtures. */
 export async function resetTransactionalData(): Promise<void> {
   await prisma.$executeRawUnsafe(
-    `TRUNCATE TABLE "notifications", "audit_logs", "inventory_transactions", "inventory_balances", "debt_adjustments", "payments", "delivery_corrections", "customer_deposits", "deliveries", "customers", "price_history", "price_change_requests", "expenses" RESTART IDENTITY CASCADE;`,
+    `TRUNCATE TABLE "notifications", "audit_logs", "inventory_transactions", "inventory_balances", "debt_adjustments", "payments", "orders", "delivery_corrections", "customer_deposits", "deliveries", "customers", "price_history", "price_change_requests", "expenses" RESTART IDENTITY CASCADE;`,
   );
   // A price set by one test must not leak into the next: the company price is
   // part of the fixture, and the default after a reset is 0 (unset).

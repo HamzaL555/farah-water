@@ -47,6 +47,7 @@ enum PaymentMethod {
   CASH
   CARD
   TRANSFER
+  DEPOSIT
   OTHER
 }
 
@@ -101,6 +102,7 @@ enum OrderStatus {
 enum DepositTxType {
   DEPOSIT_IN
   DEPOSIT_OUT
+  DEPOSIT_USE
   ADJUSTMENT
 }
 
@@ -372,6 +374,13 @@ model Order {
   waterType   WaterType @default(FILTERED)
   bottleCount Int
   note        String?
+
+  /// Admin's choice at order time: settle this order from the customer's
+  /// deposit when it is delivered. The actual amount is computed at
+  /// fulfilment from the per-water deposit balance and can never go negative;
+  /// `depositApplied` records what was actually moved.
+  useDeposit     Boolean @default(false)
+  depositApplied Decimal @default(0) @db.Decimal(12, 2)
 
   status      OrderStatus @default(PENDING)
   requestedAt DateTime    @default(now())

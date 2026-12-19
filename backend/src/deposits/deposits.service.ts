@@ -1,4 +1,4 @@
-import { DepositTxType, Prisma, Role, WaterType } from '@prisma/client';
+import { DepositTxType, PaymentMethod, Prisma, Role, WaterType } from '@prisma/client';
 import { prisma } from '../prisma';
 import { badRequest, forbidden, notFound } from '../common/utils/errors';
 import { audit } from '../common/utils/audit';
@@ -12,6 +12,7 @@ import type { Actor } from '../deliveries/delivery.service';
 const DEPOSIT_LABEL: Record<DepositTxType, string> = {
   DEPOSIT_IN: 'Depozit qəbul edildi',
   DEPOSIT_OUT: 'Depozit geri qaytarıldı',
+  DEPOSIT_USE: 'Sifarişə istifadə edildi',
   ADJUSTMENT: 'Depozit düzəlişi',
 };
 
@@ -342,6 +343,58 @@ export async function createDepositTx(input: DepositInput, actor: Actor, req?: n
     balance: moneyOut(outcome.row.balanceAfter),
     bottleBalance: outcome.row.bottleBalanceAfter,
   };
+}
+
+/**
+ * Reverses the deposit leg of a voided DEPOSIT payment.
+ *
+ * A delivery settled from a customer's deposit wrote two rows: a payment and a
+ * negative `DEPOSIT_USE` ledger entry. Voiding the payment must put the money
+ * back into the same water-type deposit, otherwise the company would keep the
+ * customer's money while the debt reappears. The restore row is keyed by the
+ * payment id, so a retry can never credit the deposit twice.
+ */
+export async function restoreDepositForVoidedPayment(
+  tx: Prisma.TransactionClient,
+  payment: { id: string; method: PaymentMethod; amount: Prisma.Decimal; deliveryId: string; customerId: string },
+  actor: Actor,
+  reason: string,
+) {
+  if (payment.method !== PaymentMethod.DEPOSIT) return false;
+
+  const key = `deposit-restore:${payment.id}`;
+  const already = await tx.customerDeposit.findUnique({ where: { idempotencyKey: key } });
+  if (already) return false;
+
+  const delivery = await tx.delivery.findUnique({
+    where: { id: payment.deliveryId },
+    select: { waterType: true },
+  });
+  if (!delivery) return false;
+
+  const agg = await tx.customerDeposit.aggregate({
+    where: { customerId: payment.customerId },
+    _sum: { amount: true, bottleCount: true },
+  });
+  const beforeAmount = money(agg._sum.amount ?? 0);
+  const restoreAmount = round2(payment.amount);
+
+  await tx.customerDeposit.create({
+    data: {
+      idempotencyKey: key,
+      customerId: payment.customerId,
+      type: DepositTxType.ADJUSTMENT,
+      waterType: delivery.waterType,
+      amount: restoreAmount,
+      bottleCount: 0,
+      balanceAfter: round2(beforeAmount.add(restoreAmount)),
+      bottleBalanceAfter: agg._sum.bottleCount ?? 0,
+      note: `Ödəniş ləğv edildi, depozitə qaytarıldı: ${reason}`.slice(0, 500),
+      occurredAt: new Date(),
+      createdById: actor.id,
+    },
+  });
+  return true;
 }
 
 export interface ListDepositsQuery {

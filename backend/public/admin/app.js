@@ -184,7 +184,7 @@
     CANCELLED: { label: 'Ləğv edilib', cls: 'badge-muted' },
   };
 
-  var METHOD = { CASH: 'Nağd', CARD: 'Kart', TRANSFER: 'Köçürmə', OTHER: 'Digər' };
+  var METHOD = { CASH: 'Nağd', CARD: 'Kart', TRANSFER: 'Köçürmə', DEPOSIT: 'Depozit', OTHER: 'Digər' };
   var WATER = { FILTERED: 'Filtr', SPRING: 'Bulaq' };
   var WATER_FULL = { FILTERED: 'Filtr suyu', SPRING: 'Bulaq suyu' };
 
@@ -208,6 +208,7 @@
   var DEPOSIT_TYPE = {
     DEPOSIT_IN: { label: 'Depozit qəbul edildi', cls: 'badge-paid', sign: '+' },
     DEPOSIT_OUT: { label: 'Depozit qaytarıldı', cls: 'badge-unpaid', sign: '−' },
+    DEPOSIT_USE: { label: 'Sifarişə istifadə edildi', cls: 'badge-info', sign: '−' },
     ADJUSTMENT: { label: 'Düzəliş', cls: 'badge-warn', sign: '' },
   };
 
@@ -2025,6 +2026,7 @@
           labelFor(w) + ': müştəridə <strong>' + bal.bottleBalance + ' bidon</strong>, ' +
           '<strong>' + money(bal.balance) + ' AZN</strong> · qiymət <strong>' + money(unit) +
           ' AZN</strong>/bidon' + (n ? ' · cəmi <strong>' + money(unit * n) + ' AZN</strong>' : '');
+        $('#dp-price-warn').hidden = !(!isAdjustment && unit <= 0);
         $('#dp-out-warn').hidden = !(type === 'DEPOSIT_OUT' && n > bal.bottleBalance);
       }
 
@@ -2037,6 +2039,8 @@
             '<button type="button" class="seg-btn" data-v="SPRING">Bulaq suyu</button>' +
           '</div></div>' +
         '<div class="alert alert-info small" id="dp-hint"></div>' +
+        '<div class="alert alert-warn small" id="dp-price-warn" hidden>Bu su növü üçün depozit qiyməti təyin edilməyib (0 AZN). ' +
+          'Məbləği əl ilə yazın və ya ⚙️ Depozit qiyməti bölməsindən təyin edin.</div>' +
         '<div class="alert alert-warn small" id="dp-out-warn" hidden>Bu su növündə müştərinin əlindəkindən çox bidon qaytarıla bilməz.</div>' +
         // Left empty on purpose: the placeholder tells the user the server
         // will price the bottles, while typing 0 still means a free handover.
@@ -2061,6 +2065,9 @@
             }
             if (amount !== '' && Number.isNaN(Number(amount))) {
               throw new Error('Məbləğ düzgün yazılmalıdır.');
+            }
+            if (!isAdjustment && amount === '' && priceFor(waterType) <= 0 && Number(bottles) === 0) {
+              throw new Error('Məbləğ və ya bidon sayı yazılmalıdır. Depozit qiyməti 0-dırsa, məbləği əl ilə yazın.');
             }
             if (!isAdjustment && Number(bottles) < 0) throw new Error('Bidon sayı mənfi ola bilməz.');
             if (type === 'DEPOSIT_OUT') {
@@ -2186,6 +2193,7 @@
         '<button class="btn btn-secondary" id="dep-filter">Filtr et</button>' +
         '<button class="btn btn-outline" id="dep-clear">Təmizlə</button>' +
         '<div style="flex:1"></div>' +
+        '<button class="btn btn-primary" id="dep-new">+ Depozit əlavə et</button>' +
         '<button class="btn btn-outline" id="dep-settings">⚙️ Depozit qiyməti</button>' +
       '</div>' +
       '<div class="alert alert-info">Depozit pulu şirkətin saxladığı, hələ qazanmadığı məbləğdir: ' +
@@ -2218,6 +2226,7 @@
       DEPOSIT_FILTER = { customerId: '', type: '', waterType: '', from: '', to: '' };
       navigate('deposits');
     });
+    $('#dep-new').addEventListener('click', openDepositPicker);
     $('#dep-settings').addEventListener('click', openDepositSettings);
     $$('#view button[data-dep-cust]').forEach(function (b) {
       b.addEventListener('click', function () { openCustomerDetail(b.dataset.depCust); });
@@ -2225,6 +2234,50 @@
     $$('#view button[data-cust-open]').forEach(function (b) {
       b.addEventListener('click', function () { openCustomerDetail(b.dataset.custOpen); });
     });
+  }
+
+  /**
+   * The deposits page's own "add deposit" entry point: pick the customer first,
+   * then reuse the same deposit form as the customer card. Previously the only
+   * way in was Müştərilər -> customer -> "+ Depozit qəbul et", which made it
+   * look like deposits could not be added at all.
+   */
+  function openDepositPicker() {
+    api('GET', '/customers?pageSize=100').then(function (d) {
+      var list = (d.items || []).slice();
+      list.sort(function (a, b) {
+        return String(a.name || '').localeCompare(String(b.name || ''), 'az');
+      });
+      var opts = list.map(function (c) {
+        return '<option value="' + c.id + '">' + esc(c.name) +
+          (c.phone ? ' · ' + esc(c.phone) : '') +
+          (Number(c.depositBalance || 0) > 0 || Number(c.depositBottleBalance || 0) > 0
+            ? ' · depozit: ' + money(c.depositBalance || 0) + ' AZN / ' + (c.depositBottleBalance || 0) + ' bidon'
+            : '') +
+          '</option>';
+      }).join('');
+      openModal('Depozit əlavə et',
+        '<div class="alert alert-info">Müştərini seçin — məbləğ, bidon sayı, su növü və qeyd növbəti pəncərədə yazılır. ' +
+          'Mövcud balansa əlavə etmək üçün “Depozit qəbul et” seçilir.</div>' +
+        (opts
+          ? '<label class="field"><span class="field-label">Müştəri</span>' +
+            '<select id="dp-pick-cust">' + opts + '</select></label>'
+          : '<div class="alert alert-warn">Hələ müştəri yoxdur. Əvvəlcə Müştərilər bölməsindən müştəri yaradın.</div>') +
+        (d.total > list.length
+          ? '<div class="small muted">İlk ' + list.length + ' müştəri göstərilir. Başqa müştəri üçün Müştərilər bölməsindən açın.</div>'
+          : ''),
+        [
+          { label: 'İmtina', kind: 'outline' },
+          { label: 'Davam et', kind: 'primary', onClick: function () {
+            var id = $('#dp-pick-cust') ? $('#dp-pick-cust').value : '';
+            if (!id) throw new Error('Müştəri seçilməlidir.');
+            return api('GET', '/customers/' + id).then(function (c) {
+              closeModal();
+              depositForm(c, 'DEPOSIT_IN');
+            });
+          } },
+        ]);
+    }).catch(function (e) { toast(e.message, 'err'); });
   }
 
   /** Admin sets the deposit charged per bottle, separately for Bulaq and Filtr. */
@@ -2375,10 +2428,14 @@
     var d = await api('GET', '/deliveries/' + id);
     var pays = await api('GET', '/payments/delivery/' + id);
 
-    var rows = (pays.items || []).map(function (p) {
+    // The endpoint returns the payment ledger array directly (api() already
+    // unwrapped `data`), not a paginated `{ items }` page. Reading `.items`
+    // made every confirmed delivery look as though it had no payments.
+    var paymentRows = Array.isArray(pays) ? pays : (pays.items || []);
+    var rows = paymentRows.map(function (p) {
       return [dateTime(p.paidAt), money(p.amount), esc(METHOD[p.method] || p.method),
         p.voidedAt ? '<span class="badge badge-muted">ləğv</span>' : '',
-        p.voidedAt ? '' : '<button class="btn btn-outline btn-sm" data-void="' + p.id + '">Ləğv et</button>'];
+        p.voidedAt ? '' : '<button class="btn btn-outline btn-sm" data-void="' + p.id + '" data-amount="' + esc(String(p.amount)) + '">Ləğv et</button>'];
     });
 
     var destination = d.destinationType === 'COMPANY'
@@ -2461,12 +2518,34 @@
 
     $$('#modal-body button[data-void]').forEach(function (b) {
       b.addEventListener('click', function () {
-        b.disabled = true;
-        api('POST', '/payments/' + b.dataset.void + '/void', {})
-          .then(function () { toast('Ödəniş ləğv edildi.', 'ok'); closeModal(); openDelivery(id); })
-          .catch(function (e) { toast(e.message, 'err'); b.disabled = false; });
+        voidPaymentForm(b.dataset.void, b.dataset.amount, id);
       });
     });
+  }
+
+  /**
+   * Voids one payment after asking for the reason the server requires. A
+   * DEPOSIT payment is restored to the customer's deposit by the server in
+   * the same transaction, so the dialog says so explicitly.
+   */
+  function voidPaymentForm(paymentId, amount, deliveryId) {
+    openModal('Ödənişi ləğv et',
+      '<div class="alert alert-error">' + money(amount) + ' AZN məbləğində ödəniş ləğv ediləcək. ' +
+        'Qeyd silinmir, tarixçədə "ləğv edilib" kimi qalır; borc yenidən hesablanır. ' +
+        'Ödəniş depozitdən olubsa, məbləğ müştərinin depozitinə qaytarılır.</div>' +
+      textField('pay-void-reason', 'Ləğv səbəbi', ''),
+      [
+        { label: 'İmtina', kind: 'outline', onClick: function () { closeModal(); openDelivery(deliveryId); } },
+        { label: 'Ləğv et', kind: 'danger', onClick: function () {
+          var reason = $('#pay-void-reason').value.trim();
+          if (reason.length < 3) throw new Error('Ləğv səbəbi yazılmalıdır.');
+          return api('POST', '/payments/' + paymentId + '/void', { reason: reason }).then(function () {
+            toast('Ödəniş ləğv edildi.', 'ok');
+            closeModal();
+            openDelivery(deliveryId);
+          });
+        } },
+      ]);
   }
 
   /**
@@ -2949,7 +3028,12 @@ function newDeliveryForm() {
         esc(o.customerName || '—') +
           (o.contactPhone ? '<div class="small muted">' + esc(o.contactPhone) + '</div>' : ''),
         esc(WATER[o.waterType] || o.waterType || '—'),
-        String(o.bottleCount || 0),
+        String(o.bottleCount || 0) +
+          (o.useDeposit
+            ? '<div class="small muted">depozit' +
+              (Number(o.depositApplied || 0) > 0 ? ': ' + money(o.depositApplied) + ' AZN' : ' planı') +
+              '</div>'
+            : ''),
         orderStatusBadge(o.status),
         confirmCell,
         esc(o.deliveredByName || '—') +
@@ -3030,6 +3114,19 @@ function newDeliveryForm() {
         '<dt>Ünvan</dt><dd>' + mapsLink(addressLabel, mt[1], mt[2]) + '</dd>' +
         '<dt>Su</dt><dd>' + esc(WATER_FULL[o.waterType] || o.waterType) + '</dd>' +
         '<dt>Bidon sayı</dt><dd>' + o.bottleCount + '</dd>' +
+        (o.useDeposit || Number(o.depositApplied || 0) > 0
+          ? '<dt>Depozit</dt><dd>' +
+            (Number(o.depositApplied || 0) > 0
+              ? '<span class="badge badge-paid">Depozitdən ' + money(o.depositApplied) + ' AZN ödənildi</span>'
+              : o.status === 'PENDING'
+                ? 'Çatdırılanda müştərinin depozitindən istifadə olunacaq'
+                : o.status === 'DELIVERED' && !o.deliveryConfirmedAt
+                  ? 'Stok təsdiqindən sonra depozitdən istifadə olunacaq'
+                  : o.status === 'DELIVERED'
+                    ? 'Depozitdən istifadə mümkün olmadı (depozit yoxdur və ya borc ödənilib)'
+                    : 'İstifadə olunmadı') +
+            '</dd>'
+          : '') +
         '<dt>Status</dt><dd>' + statusLine + '</dd>' +
         '<dt>Sifarışı yazan</dt><dd>' + esc(o.createdByName || '—') + '</dd>' +
         (o.deliveredByName
@@ -3108,11 +3205,14 @@ function newDeliveryForm() {
             note: $('#of-note').value.trim() || undefined,
           }).then(function (r) {
             closeModal();
+            var dep = Number(r && r.depositApplied ? r.depositApplied : 0);
+            var depMsg = dep > 0 ? ' Depozitdən ' + money(dep) + ' AZN ödənildi.' : '';
             if (r && r.confirmed) {
-              toast('Sifariş çatdırıldı, çatdırılma yaradıldı və bidonlar stokdan çıxdı.', 'ok');
+              toast('Sifariş çatdırıldı, çatdırılma yaradıldı və bidonlar stokdan çıxdı.' + depMsg, 'ok');
             } else {
               toast('Sifariş çatdırıldı və adminə göründü. Stok təsdiqi gözləyir' +
-                (r && r.confirmError ? ': ' + r.confirmError : '.'), 'ok');
+                (r && r.confirmError ? ': ' + r.confirmError : '.') +
+                (dep > 0 ? depMsg : ' Depozit stok təsdiqindən sonra avtomatik istifadə olunacaq.'), 'ok');
             }
             navigate('orders');
           });
@@ -3153,6 +3253,7 @@ function newDeliveryForm() {
   function openOrderForm() {
     var companies = [];
     var dest = 'HOME';
+    var pickedCustomer = null;
 
     function companyOptions() {
       return companies.map(function (c) {
@@ -3171,6 +3272,45 @@ function newDeliveryForm() {
     function currentWater() {
       var on = $('#of-water-seg .is-on');
       return on ? on.dataset.v : 'FILTERED';
+    }
+
+    // The customer's deposit is per water type. Show both buckets and offer the
+    // "use deposit" checkbox only when the selected water actually has money.
+    function renderDepositBox() {
+      var box = $('#of-deposit');
+      if (!box) return;
+      if (!pickedCustomer) { box.innerHTML = ''; return; }
+      var by = pickedCustomer.depositByType || {};
+      var f = by.FILTERED || { balance: 0, bottleBalance: 0 };
+      var s = by.SPRING || { balance: 0, bottleBalance: 0 };
+      var w = currentWater();
+      var bal = by[w] || { balance: 0, bottleBalance: 0 };
+      var html = '<div class="alert alert-info small">Müştərinin depoziti — Filtr: <strong>' +
+        money(f.balance) + ' AZN / ' + f.bottleBalance + ' bidon</strong> · Bulaq: <strong>' +
+        money(s.balance) + ' AZN / ' + s.bottleBalance + ' bidon</strong></div>';
+      if (Number(bal.balance) > 0) {
+        html += '<label style="display:flex;gap:8px;align-items:flex-start;margin:0 0 6px">' +
+          '<input type="checkbox" id="of-use-deposit" style="margin-top:3px" />' +
+          '<span>Sifarişi <strong>' + esc(WATER_FULL[w]) + '</strong> depozitindən ödə (' +
+            money(bal.balance) + ' AZN mövcuddur)</span></label>' +
+          '<div class="small muted" style="margin:0 0 10px">Çatdırılma təsdiqlənəndə depozitdən avtomatik çıxılacaq. ' +
+            'Depozit məbləğdən azdırsa, qalıq borc kimi qalır; depozit mənfi ola bilməz.</div>';
+      } else {
+        html += '<div class="small muted" style="margin:0 0 10px">' + esc(WATER_FULL[w]) +
+          ' depoziti yoxdur (' + money(bal.balance) + ' AZN). Başqa su növü seçə bilərsiniz.</div>';
+      }
+      box.innerHTML = html;
+    }
+
+    function refreshOrderDeposit(cid) {
+      var box = $('#of-deposit');
+      pickedCustomer = null;
+      if (box) box.innerHTML = '';
+      if (!cid) return;
+      api('GET', '/customers/' + cid).then(function (c) {
+        pickedCustomer = c;
+        renderDepositBox();
+      }).catch(function () { pickedCustomer = null; });
     }
 
     openModal('Yeni sifariş',
@@ -3207,6 +3347,7 @@ function newDeliveryForm() {
           '<div class="grow">' + textField('of-lng', 'Uzunluq (istəyə bağlı)', '') + '</div>' +
         '</div>' +
         '<div id="of-map" class="small" style="margin:-6px 0 10px"></div>' +
+        '<div id="of-deposit"></div>' +
       '</div>' +
 
       moneyField('of-qty', 'Bidon sayı', '') +
@@ -3242,6 +3383,9 @@ function newDeliveryForm() {
             body.customerName = name || undefined;
             body.address = addr;
             body.contactPhone = $('#of-phone').value.trim() || undefined;
+            if (picked && $('#of-use-deposit') && $('#of-use-deposit').checked) {
+              body.useDeposit = true;
+            }
 
             var lat = $('#of-lat').value.trim();
             var lng = $('#of-lng').value.trim();
@@ -3269,6 +3413,7 @@ function newDeliveryForm() {
       var b = e.target.closest('.seg-btn');
       if (!b) return;
       $$('#of-water-seg .seg-btn').forEach(function (x) { x.classList.toggle('is-on', x === b); });
+      renderDepositBox();
     });
     $('#of-dest-seg').addEventListener('click', function (e) {
       var b = e.target.closest('.seg-btn');
@@ -3362,6 +3507,7 @@ function newDeliveryForm() {
                 $('#of-lat').value = a.dataset.clat || '';
                 $('#of-lng').value = a.dataset.clng || '';
                 refreshOrderMap();
+                refreshOrderDeposit(a.dataset.cid);
               });
             });
           })

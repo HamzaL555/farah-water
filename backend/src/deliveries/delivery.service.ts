@@ -17,6 +17,7 @@ import { resolveRange, DateRangePreset, parseLocalDateInput } from '../common/ut
 import { applyInventoryTx, warehouseKey, workerKey } from '../inventory/inventory.service';
 import { resolveSalePrice } from '../prices/prices.service';
 import { createNotification } from '../notifications/notification.service';
+import { restoreDepositForVoidedPayment } from '../deposits/deposits.service';
 import { newIdempotencyKey } from '../auth/tokens';
 
 type PrismaClientLike = Prisma.TransactionClient | typeof prisma;
@@ -779,10 +780,12 @@ export async function updateDelivery(
 
       if (!target.equals(nowPaid)) {
         for (const p of existing) {
-          await tx.payment.update({
+          const voided = await tx.payment.update({
             where: { id: p.id },
             data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason },
+            select: { id: true, method: true, amount: true, deliveryId: true, customerId: true },
           });
+          await restoreDepositForVoidedPayment(tx, voided, actor, reason);
         }
         if (target.greaterThan(0)) {
           await tx.payment.create({

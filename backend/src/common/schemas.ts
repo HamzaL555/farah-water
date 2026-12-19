@@ -579,6 +579,7 @@ export const createOrderSchema = z
     waterType: z.nativeEnum(WaterType).default(WaterType.FILTERED),
     bottleCount: z.coerce.number().int().min(1, 'Bidon sayı ən azı 1 olmalıdır.').max(10000),
     note: z.string().trim().max(1000).optional(),
+    useDeposit: z.boolean().optional(),
   })
   .refine(
     (d) => d.destinationType !== DestinationType.COMPANY || Boolean(d.companyId && d.officeId),

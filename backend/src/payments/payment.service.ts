@@ -6,6 +6,7 @@ import { audit } from '../common/utils/audit';
 import { paginate, serializePayment } from '../common/utils/serialize';
 import { resolveRange, DateRangePreset, parseLocalDateInput } from '../common/utils/date';
 import { recalcDelivery, Actor } from '../deliveries/delivery.service';
+import { restoreDepositForVoidedPayment } from '../deposits/deposits.service';
 
 export interface CreatePaymentInput {
   idempotencyKey: string;
@@ -136,6 +137,7 @@ export async function voidPayment(paymentId: string, reason: string, actor: Acto
       data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason },
       include: { recordedBy: { select: { id: true, fullName: true } } },
     });
+    await restoreDepositForVoidedPayment(tx, payment, actor, reason);
     const delivery = await recalcDelivery(tx, payment.deliveryId);
     return { payment: voided, delivery };
   });

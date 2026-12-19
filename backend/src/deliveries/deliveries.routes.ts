@@ -20,6 +20,9 @@ import {
   listDeliveries,
   updateDelivery,
 } from './delivery.service';
+import { prisma } from '../prisma';
+import { OrderStatus } from '@prisma/client';
+import { applyOrderDeposit } from '../orders/order-deposit.service';
 
 export const deliveriesRouter = Router();
 deliveriesRouter.use(requireAuth);
@@ -70,7 +73,26 @@ deliveriesRouter.post(
   validate(uuidParam, 'params'),
   validate(confirmDeliverySchema),
   asyncHandler(async (req, res) => {
-    const result = await confirmDelivery(param(req, 'id'), actorOf(req), req.body, req as never);
+    const actor = actorOf(req);
+    const deliveryId = param(req, 'id');
+    const result = await confirmDelivery(deliveryId, actor, req.body, req as never);
+
+    // A delivery that came from an order with "use deposit" may have been
+    // waiting for stock. Now that it is confirmed, settle the deposit the
+    // admin asked for (idempotent; no-op for ordinary deliveries).
+    const order = await prisma.order.findUnique({
+      where: { deliveryId },
+      select: { id: true, useDeposit: true, status: true, depositApplied: true },
+    });
+    if (
+      order &&
+      order.useDeposit &&
+      order.status === OrderStatus.DELIVERED &&
+      Number(order.depositApplied) === 0
+    ) {
+      await applyOrderDeposit(order.id, actor);
+    }
+
     res.status(200).json({
       data: result.delivery,
       meta: { duplicate: result.duplicate },
