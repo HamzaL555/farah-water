@@ -80,6 +80,7 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
     if (!Number.isFinite(amountNumber) || amountNumber === 0) return 'Məbləğ sıfır ola bilməz.';
     if (!isAdjustment && amountNumber <= 0) return 'Məbləğ sıfırdan böyük olmalıdır.';
     if (!Number.isFinite(bottleNumber)) return 'Bidon sayı düzgün deyil.';
+    if (note.trim().length < 3) return 'Səbəb ən azı 3 simvol olmalıdır.';
     if (depositType === 'DEPOSIT_OUT' && amountNumber > (data?.depositBalance ?? 0)) {
       return `Mövcud depozit ${formatMoney(data?.depositBalance ?? 0)}. Ondan çox qaytarmaq olmaz.`;
     }
@@ -94,7 +95,7 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
       type: depositType,
       amount: normalizeMoneyInput(amount),
       bottleCount: bottleNumber,
-      note: note.trim() || undefined,
+      note: note.trim(),
     });
   });
 
@@ -178,17 +179,17 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
           <StatCard label="Ümumi bidon" value={String(data.totalBottles)} icon="🧴" accent={colors.info} background={colors.infoBg} />
         </View>
 
-        {isAdmin ? (
-          <SectionCard
-            title="Depozit"
-            subtitle="Şirkətin saxladığı pul — gəlir deyil"
-            right={
-              <View style={styles.depositTotals}>
-                <Text style={styles.depositMoney}>{formatMoney(data.depositBalance ?? 0)}</Text>
-                <Text style={styles.depositBottles}>{data.depositBottleBalance ?? 0} bidon</Text>
-              </View>
-            }
-          >
+        <SectionCard
+          title="Depozit"
+          subtitle={isAdmin ? 'Şirkətin saxladığı pul — gəlir deyil' : 'Şirkətin saxladığı pul — yalnız baxış'}
+          right={
+            <View style={styles.depositTotals}>
+              <Text style={styles.depositMoney}>{formatMoney(data.depositBalance ?? 0)}</Text>
+              <Text style={styles.depositBottles}>{data.depositBottleBalance ?? 0} bidon</Text>
+            </View>
+          }
+        >
+          {isAdmin ? (
             <View style={styles.depositActions}>
               <Button compact mode="contained" icon="plus" onPress={() => openDeposit('DEPOSIT_IN')}>
                 Qəbul et
@@ -200,43 +201,43 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
                 Düzəliş
               </Button>
             </View>
+          ) : null}
 
-            {deposits.length === 0 ? (
-              <Text style={styles.emptyDeposit}>Depozit hərəkəti yoxdur.</Text>
-            ) : (
-              deposits.map((d) => {
-                const sign = d.amount > 0 ? '+' : d.amount < 0 ? '−' : '';
-                return (
-                  <View key={d.id} style={styles.depositRow}>
-                    <View style={styles.flex}>
-                      <Text style={[styles.depositType, { color: DEPOSIT_COLOR[d.type] ?? colors.text }]}>
-                        {DEPOSIT_LABEL[d.type] ?? d.type}
-                      </Text>
-                      <Text style={styles.depositMeta}>
-                        {formatDateTime(d.occurredAt)}
-                        {d.createdByName ? ` · ${d.createdByName}` : ''}
-                      </Text>
-                      {d.note ? <Text style={styles.depositNote}>{d.note}</Text> : null}
-                    </View>
-                    <View style={styles.depositAmountCol}>
-                      <Text style={[styles.depositAmount, { color: DEPOSIT_COLOR[d.type] ?? colors.text }]}>
-                        {sign}
-                        {formatMoney(Math.abs(d.amount))}
-                      </Text>
-                      <Text style={styles.depositMeta}>
-                        {d.bottleCount > 0 ? '+' : ''}
-                        {d.bottleCount} bidon
-                      </Text>
-                      <Text style={styles.depositBalanceAfter}>
-                        {formatMoney(d.balanceAfter)} · {d.bottleBalanceAfter} bidon
-                      </Text>
-                    </View>
+          {deposits.length === 0 ? (
+            <Text style={styles.emptyDeposit}>Depozit hərəkəti yoxdur.</Text>
+          ) : (
+            deposits.map((d) => {
+              const sign = d.amount > 0 ? '+' : d.amount < 0 ? '−' : '';
+              return (
+                <View key={d.id} style={styles.depositRow}>
+                  <View style={styles.flex}>
+                    <Text style={[styles.depositType, { color: DEPOSIT_COLOR[d.type] ?? colors.text }]}>
+                      {DEPOSIT_LABEL[d.type] ?? d.type}
+                    </Text>
+                    <Text style={styles.depositMeta}>
+                      {formatDateTime(d.occurredAt)}
+                      {d.createdByName ? ` · ${d.createdByName}` : ''}
+                    </Text>
+                    {d.note ? <Text style={styles.depositNote}>{d.note}</Text> : null}
                   </View>
-                );
-              })
-            )}
-          </SectionCard>
-        ) : null}
+                  <View style={styles.depositAmountCol}>
+                    <Text style={[styles.depositAmount, { color: DEPOSIT_COLOR[d.type] ?? colors.text }]}>
+                      {sign}
+                      {formatMoney(Math.abs(d.amount))}
+                    </Text>
+                    <Text style={styles.depositMeta}>
+                      {d.bottleCount > 0 ? '+' : ''}
+                      {d.bottleCount} bidon
+                    </Text>
+                    <Text style={styles.depositBalanceAfter}>
+                      {formatMoney(d.balanceAfter)} · {d.bottleBalanceAfter} bidon
+                    </Text>
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </SectionCard>
 
         <Divider style={styles.divider} />
         <Text style={styles.sectionTitle}>Çatdırılmalar ({data.deliveries.length})</Text>
@@ -288,7 +289,7 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
               style={styles.dialogInput}
             />
             <PaperInput
-              label="Qeyd / səbəb"
+              label="Səbəb (məcburi, ən azı 3 simvol)"
               value={note}
               onChangeText={setNote}
               mode="outlined"
@@ -296,7 +297,7 @@ export const CustomerDetailScreen: React.FC<Props> = ({ route }) => {
               style={styles.dialogInput}
             />
 
-            {amount && depositError ? <HelperText type="error">{depositError}</HelperText> : null}
+            {(amount || note) && depositError ? <HelperText type="error">{depositError}</HelperText> : null}
             {depositAction.error ? <HelperText type="error">{depositAction.error}</HelperText> : null}
           </Dialog.Content>
           <Dialog.Actions>

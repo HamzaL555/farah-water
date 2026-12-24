@@ -447,7 +447,7 @@
     { id: 'mystock',   icon: '🧴', label: 'Bidonlarım', roles: ['WORKER'] },
     { id: 'customers', icon: '👥', label: 'Müştərilər', roles: ['ADMIN', 'WORKER'] },
     { id: 'companies', icon: '🏢', label: 'Şirkətlər', roles: ['ADMIN'] },
-    { id: 'deposits',  icon: '💧', label: 'Depozitlər', roles: ['ADMIN'] },
+    { id: 'deposits',  icon: '💧', label: 'Depozitlər', roles: ['ADMIN', 'WORKER'] },
     { id: 'deliveries',icon: '🚚', label: 'Çatdırılmalar', roles: ['ADMIN', 'WORKER'] },
     { id: 'orders',    icon: '📋', label: 'Sifarişlər', roles: ['ADMIN', 'WORKER'] },
     { id: 'debts',     icon: '⚠️', label: 'Borclar',   roles: ['ADMIN', 'WORKER'] },
@@ -1181,20 +1181,32 @@
   }
 
   async function resetPassword(id, btn) {
-    btn.disabled = true;
-    try {
-      var d = await api('POST', '/users/' + id + '/reset-password', {});
-      openModal('Yeni şifrə',
-        '<div class="alert alert-ok">Bu şifrəni işçiyə verin. O, ilk girişdə dəyişmək məcbur olacaq.</div>' +
-        '<div style="font-size:20px;font-weight:700;text-align:center;padding:12px 0;font-family:monospace">' +
-        esc(d.temporaryPassword) + '</div>',
-        [{ label: 'Bağla', kind: 'primary' }]);
-      toast('Şifrə sıfırlandı.', 'ok');
-    } catch (e) {
-      toast(e.message, 'err');
-    } finally {
-      btn.disabled = false;
-    }
+    openModal('İşçinin şifrəsini dəyiş',
+      '<div class="alert alert-info">Yeni şifrəni burada təyin edə bilərsiniz. Boş buraxsanız sistem ' +
+        'müvəqqəti şifrə yaradacaq və işçi ilk girişdə onu dəyişməyə məcbur olacaq. ' +
+        'Şifrə ən azı 8 simvol, hərf və rəqəm içərməlidir.</div>' +
+      textField('rp-pass', 'Yeni şifrə (istəyə bağlı)', '', { type: 'password' }),
+      [
+        { label: 'Ləğv et', kind: 'outline' },
+        { label: 'Şifrəni yenilə', kind: 'primary', onClick: async function () {
+          var pass = $('#rp-pass').value.trim();
+          if (pass && (pass.length < 8 || !/[A-Za-z]/.test(pass) || !/[0-9]/.test(pass))) {
+            throw new Error('Şifrə ən azı 8 simvol olmalıdır və hərf və rəqəm içərməlidir.');
+          }
+          var d = await api('POST', '/users/' + id + '/reset-password', pass ? { newPassword: pass } : {});
+          if (d.temporaryPassword) {
+            openModal('Müvəqqəti şifrə',
+              '<div class="alert alert-ok">Bu şifrəni işçiyə verin. O, ilk girişdə dəyişmək məcbur olacaq.</div>' +
+              '<div style="font-size:20px;font-weight:700;text-align:center;padding:12px 0;font-family:monospace">' +
+              esc(d.temporaryPassword) + '</div>',
+              [{ label: 'Bağla', kind: 'primary' }]);
+            toast('Şifrə sıfırlandı.', 'ok');
+          } else {
+            closeModal();
+            toast('Şifrə uğurla yeniləndi.', 'ok');
+          }
+        } },
+      ]);
   }
 
   function openWorkerForm() {
@@ -1707,16 +1719,13 @@
   async function pageCustomers(view) {
     var q = ($('#cust-q') && $('#cust-q').value.trim()) || '';
     var data = await api('GET', '/customers?pageSize=100' + (q ? '&search=' + encodeURIComponent(q) : ''));
-    var admin = isAdmin();
 
     var headers = [
       { label: 'Ad' }, { label: 'Telefon' }, { label: 'Ünvan' },
       { label: 'Çatdırılma', num: true }, { label: 'Bidon', num: true },
       { label: 'Borc', num: true },
+      { label: 'Depozit', num: true }, { label: 'Depozit bidon', num: true },
     ];
-    if (admin) {
-      headers.push({ label: 'Depozit', num: true }, { label: 'Depozit bidon', num: true });
-    }
     headers.push({ label: 'Son çatdırılma' }, { label: '', cls: 'actions' });
 
     var rows = data.items.map(function (c) {
@@ -1727,10 +1736,9 @@
         String(c.deliveryCount || 0),
         String(c.totalBottles || 0),
         money(c.totalDebt),
+        money(c.depositBalance || 0),
+        String(c.depositBottleBalance || 0),
       ];
-      if (admin) {
-        r.push(money(c.depositBalance || 0), String(c.depositBottleBalance || 0));
-      }
       r.push(
         c.lastDeliveryAt ? date(c.lastDeliveryAt) : '—',
         '<button class="btn btn-outline btn-sm" data-cust="' + c.id + '">Aç</button>',
@@ -1894,29 +1902,28 @@
       ];
     });
 
-    // Deposit money is admin-only. The server already omits it for a worker;
-    // showing "+ Depozit qəbul et" buttons that would 403 is worse than hiding
-    // them, so the whole deposit block is built conditionally.
+    // Deposit balances and history are visible to both roles; only the admin
+    // gets the buttons that post a deposit movement.
     var admin = isAdmin();
-    var depositKv = admin
-      ? '<dt>Depozit (cəmi)</dt><dd><strong>' + money(c.depositBalance || 0) + ' AZN</strong> · ' +
-          (c.depositBottleBalance || 0) + ' bidon</dd>' +
-        '<dt>Filtr depoziti</dt><dd>' + money(depF.balance) + ' AZN · ' + depF.bottleBalance + ' bidon</dd>' +
-        '<dt>Bulaq depoziti</dt><dd>' + money(depS.balance) + ' AZN · ' + depS.bottleBalance + ' bidon</dd>'
-      : '';
-    var depositBlock = admin
-      ? '<div class="toolbar" style="margin:0 0 12px">' +
-          '<button class="btn btn-primary btn-sm" id="dep-in">+ Depozit qəbul et</button>' +
-          '<button class="btn btn-secondary btn-sm" id="dep-out">− Depozit qaytar</button>' +
-          '<button class="btn btn-outline btn-sm" id="dep-adj">Düzəliş</button>' +
-        '</div>' +
-        '<h4 class="mt">Depozit tarixçəsi</h4>' +
-        table([
-          { label: 'Tarix / saat' }, { label: 'Su' }, { label: 'Əməliyyat' }, { label: 'Məbləğ', num: true },
-          { label: 'Bidon', num: true }, { label: 'Balans', num: true },
-          { label: 'Bidon balansı', num: true }, { label: 'Qeyd' }, { label: 'Kim' },
-        ], depositRows, 'Depozit hərəkəti yoxdur.')
-      : '';
+    var depositKv =
+      '<dt>Depozit (cəmi)</dt><dd><strong>' + money(c.depositBalance || 0) + ' AZN</strong> · ' +
+        (c.depositBottleBalance || 0) + ' bidon</dd>' +
+      '<dt>Filtr depoziti</dt><dd>' + money(depF.balance) + ' AZN · ' + depF.bottleBalance + ' bidon</dd>' +
+      '<dt>Bulaq depoziti</dt><dd>' + money(depS.balance) + ' AZN · ' + depS.bottleBalance + ' bidon</dd>';
+    var depositBlock =
+      (admin
+        ? '<div class="toolbar" style="margin:0 0 12px">' +
+            '<button class="btn btn-primary btn-sm" id="dep-in">+ Depozit qəbul et</button>' +
+            '<button class="btn btn-secondary btn-sm" id="dep-out">− Depozit qaytar</button>' +
+            '<button class="btn btn-outline btn-sm" id="dep-adj">Düzəliş</button>' +
+          '</div>'
+        : '') +
+      '<h4 class="mt">Depozit tarixçəsi</h4>' +
+      table([
+        { label: 'Tarix / saat' }, { label: 'Su' }, { label: 'Əməliyyat' }, { label: 'Məbləğ', num: true },
+        { label: 'Bidon', num: true }, { label: 'Balans', num: true },
+        { label: 'Bidon balansı', num: true }, { label: 'Səbəb' }, { label: 'Kim' },
+      ], depositRows, 'Depozit hərəkəti yoxdur.');
 
     openModal('Müştəri · ' + (c.name || ''),
       '<dl class="kv">' +
@@ -2052,7 +2059,7 @@
         '<label class="field"><span class="field-label">' +
           (isAdjustment ? 'Bidon sayı (mənfi də ola bilər)' : 'Bidon sayı') + '</span>' +
           '<input id="dp-bottles" type="number" step="1" value="0" /></label>' +
-        textField('dp-note', 'Qeyd / səbəb', ''),
+        textField('dp-note', 'Səbəb (məcburi, ən azı 3 simvol)', '', { multiline: true }),
         [
           { label: 'Ləğv et', kind: 'outline' },
           { label: 'Yadda saxla', kind: 'primary', onClick: function () {
@@ -2060,6 +2067,10 @@
             var bottles = $('#dp-bottles').value.trim() || '0';
             var waterType = segWater();
             var bal = typeBalance(waterType);
+            var note = $('#dp-note').value.trim();
+            if (note.length < 3) {
+              throw new Error('Depozit əməliyyatının səbəbi ən azı 3 simvol olmalıdır.');
+            }
             if (isAdjustment && (amount === '' || Number.isNaN(Number(amount)))) {
               throw new Error('Düzəlişdə məbləğ düzgün yazılmalıdır.');
             }
@@ -2087,7 +2098,7 @@
               waterType: waterType,
               amount: amount === '' ? undefined : amount,
               bottleCount: Number(bottles),
-              note: $('#dp-note').value.trim() || undefined,
+              note: note,
             }).then(function () {
               closeModal();
               toast('Depozit əməliyyatı yazıldı.', 'ok');
@@ -2115,6 +2126,7 @@
    */
   async function pageDeposits(view) {
     var f = DEPOSIT_FILTER;
+    var admin = isAdmin();
     function buildQuery(extra) {
       var url = '/deposits?pageSize=' + (extra || 100);
       if (f.customerId) url += '&customerId=' + encodeURIComponent(f.customerId);
@@ -2193,11 +2205,17 @@
         '<button class="btn btn-secondary" id="dep-filter">Filtr et</button>' +
         '<button class="btn btn-outline" id="dep-clear">Təmizlə</button>' +
         '<div style="flex:1"></div>' +
-        '<button class="btn btn-primary" id="dep-new">+ Depozit əlavə et</button>' +
-        '<button class="btn btn-outline" id="dep-settings">⚙️ Depozit qiyməti</button>' +
+        (admin
+          ? '<button class="btn btn-primary" id="dep-new">+ Depozit əlavə et</button>' +
+            '<button class="btn btn-outline" id="dep-settings">⚙️ Depozit qiyməti</button>'
+          : '') +
       '</div>' +
       '<div class="alert alert-info">Depozit pulu şirkətin saxladığı, hələ qazanmadığı məbləğdir: ' +
-        'gəlir hesabına düşmür. Yalnız administrator depozit qəbul edə və qaytara bilər.</div>' +
+        'gəlir hesabına düşmür. ' +
+        (admin
+          ? 'Yalnız administrator depozit qəbul edə və qaytara bilər.'
+          : 'Siz depozit məbləğlərini və tarixçəni yalnız görə bilərsiniz; dəyişiklik yalnız administrator tərəfindən edilir.') +
+      '</div>' +
       panel('Depozit borclu müştərilər (' + debtors.length + ')', '',
         table([
           { label: 'Müştəri' }, { label: 'Telefon' }, { label: 'Filtr bidon', num: true },
@@ -2209,7 +2227,7 @@
           { label: 'Tarix / saat' }, { label: 'Müştəri' }, { label: 'Su' }, { label: 'Əməliyyat' },
           { label: 'Məbləğ', num: true }, { label: 'Bidon', num: true },
           { label: 'Balans', num: true }, { label: 'Bidon balansı', num: true },
-          { label: 'Qeyd' }, { label: 'Kim' },
+          { label: 'Səbəb' }, { label: 'Kim' },
         ], rows, 'Depozit hərəkəti yoxdur.'), true);
 
     $('#dep-filter').addEventListener('click', function () {
@@ -2226,8 +2244,10 @@
       DEPOSIT_FILTER = { customerId: '', type: '', waterType: '', from: '', to: '' };
       navigate('deposits');
     });
-    $('#dep-new').addEventListener('click', openDepositPicker);
-    $('#dep-settings').addEventListener('click', openDepositSettings);
+    if (admin && $('#dep-new')) {
+      $('#dep-new').addEventListener('click', openDepositPicker);
+      $('#dep-settings').addEventListener('click', openDepositSettings);
+    }
     $$('#view button[data-dep-cust]').forEach(function (b) {
       b.addEventListener('click', function () { openCustomerDetail(b.dataset.depCust); });
     });
@@ -2257,7 +2277,7 @@
           '</option>';
       }).join('');
       openModal('Depozit əlavə et',
-        '<div class="alert alert-info">Müştərini seçin — məbləğ, bidon sayı, su növü və qeyd növbəti pəncərədə yazılır. ' +
+        '<div class="alert alert-info">Müştərini seçin — məbləğ, bidon sayı, su növü və səbəb növbəti pəncərədə yazılır. ' +
           'Mövcud balansa əlavə etmək üçün “Depozit qəbul et” seçilir.</div>' +
         (opts
           ? '<label class="field"><span class="field-label">Müştəri</span>' +

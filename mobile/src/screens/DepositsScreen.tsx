@@ -89,6 +89,7 @@ export const DepositsScreen: React.FC<Props> = ({ navigation }) => {
     if (!isAdjustment && amountNumber <= 0) return 'Məbləğ sıfırdan böyük olmalıdır.';
     if (!Number.isFinite(bottleNumber)) return 'Bidon sayı düzgün deyil.';
     if (!isAdjustment && bottleNumber < 0) return 'Bidon sayı mənfi ola bilməz.';
+    if (note.trim().length < 3) return 'Səbəb ən azı 3 simvol olmalıdır.';
     return null;
   })();
 
@@ -100,7 +101,7 @@ export const DepositsScreen: React.FC<Props> = ({ navigation }) => {
       type,
       amount: normalizeMoneyInput(amount),
       bottleCount: bottleNumber,
-      note: note.trim() || undefined,
+      note: note.trim(),
     });
   });
 
@@ -248,7 +249,7 @@ export const DepositsScreen: React.FC<Props> = ({ navigation }) => {
               style={styles.dialogInput}
             />
             <PaperInput
-              label="Qeyd / səbəb"
+              label="Səbəb (məcburi, ən azı 3 simvol)"
               value={note}
               onChangeText={setNote}
               mode="outlined"
@@ -256,7 +257,7 @@ export const DepositsScreen: React.FC<Props> = ({ navigation }) => {
               style={styles.dialogInput}
             />
 
-            {amount ? <HelperText type={formError ? 'error' : 'info'}>{formError ?? ' '}</HelperText> : null}
+            {(amount || note) ? <HelperText type={formError ? 'error' : 'info'}>{formError ?? ' '}</HelperText> : null}
             {createAction.error ? <HelperText type="error">{createAction.error}</HelperText> : null}
           </Dialog.Content>
           <Dialog.Actions>

@@ -4,7 +4,7 @@ import { asyncHandler } from '../common/middleware/error';
 import { requireAuth, requireRole } from '../common/middleware/auth';
 import { validate } from '../common/middleware/validate';
 import { actorOf, param } from '../common/utils/actor';
-import { uuidParam, createWorkerSchema, updateWorkerSchema, updateProfileSchema, listWorkersSchema } from '../common/schemas';
+import { uuidParam, createWorkerSchema, resetPasswordSchema, updateWorkerSchema, updateProfileSchema, listWorkersSchema } from '../common/schemas';
 import {
   createWorker,
   getWorkerDetail,
@@ -88,7 +88,10 @@ usersRouter.post(
   '/:id/reset-password',
   adminOnly,
   validate(uuidParam, 'params'),
+  validate(resetPasswordSchema),
   asyncHandler(async (req, res) => {
-    res.json({ data: await resetWorkerPassword(param(req, 'id'), actorOf(req), req as never) });
+    res.json({
+      data: await resetWorkerPassword(param(req, 'id'), actorOf(req), req as never, req.body.newPassword),
+    });
   }),
 );

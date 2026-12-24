@@ -216,6 +216,10 @@ export async function createDepositTx(input: DepositInput, actor: Actor, req?: n
   }
 
   const idempotencyKey = input.idempotencyKey ?? newIdempotencyKey();
+  const reason = input.note?.trim();
+  if (!reason || reason.length < 3) {
+    throw badRequest('Depozit əməliyyatının səbəbi ən azı 3 simvol olmalıdır.');
+  }
   const waterType = input.waterType ?? WaterType.FILTERED;
   const bottleCount = Number(input.bottleCount) || 0;
   let resolvedAmount = input.amount === undefined ? undefined : Number(input.amount);
@@ -286,7 +290,7 @@ export async function createDepositTx(input: DepositInput, actor: Actor, req?: n
         bottleCount: delta.bottles,
         balanceAfter: afterAmount,
         bottleBalanceAfter: afterBottles,
-        note: input.note?.trim() || null,
+        note: reason,
         occurredAt,
         createdById: actor.id,
       },
@@ -408,12 +412,8 @@ export interface ListDepositsQuery {
   pageSize?: number;
 }
 
-/** Full deposit history. Admin-only, like every other money view. */
-export async function listDeposits(query: ListDepositsQuery, actor: Actor) {
-  if (actor.role !== Role.ADMIN) {
-    throw forbidden('Depozit tarixçəsini yalnız administrator görə bilər.');
-  }
-
+/** Full deposit history. Readable by admins and workers; only admins may change deposits. */
+export async function listDeposits(query: ListDepositsQuery, _actor: Actor) {
   const page = Math.max(1, Number(query.page) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 25));
   const { start, end } = resolveRange(

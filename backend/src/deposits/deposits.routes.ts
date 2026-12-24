@@ -15,12 +15,14 @@ import {
 } from './deposits.service';
 
 export const depositsRouter = Router();
-depositsRouter.use(requireAuth, requireRole(Role.ADMIN));
+depositsRouter.use(requireAuth);
+const adminOnly = requireRole(Role.ADMIN);
 
 // Deposit price per bottle, per water type. Registered before the /:id routes
 // so "settings" is never read as a customer id.
 depositsRouter.get(
   '/settings',
+  adminOnly,
   asyncHandler(async (_req, res) => {
     res.json({ data: await getDepositPrices() });
   }),
@@ -28,6 +30,7 @@ depositsRouter.get(
 
 depositsRouter.put(
   '/settings',
+  adminOnly,
   validate(depositSettingsSchema),
   asyncHandler(async (req, res) => {
     res.json({ data: await setDepositPrices(req.body, actorOf(req), req as never) });
@@ -35,6 +38,7 @@ depositsRouter.put(
 );
 
 // Customer deposit balance, read from the ledger - never from a stored field.
+// Workers may read balances and history; only an admin may change them.
 depositsRouter.get(
   '/summary/:id',
   validate(uuidParam, 'params'),
@@ -54,6 +58,7 @@ depositsRouter.get(
 // Take or refund a deposit. Admin-only by route and by service guard.
 depositsRouter.post(
   '/',
+  adminOnly,
   validate(createDepositSchema),
   asyncHandler(async (req, res) => {
     let occurredAt: Date | undefined;

@@ -78,15 +78,15 @@ describe('customer address and pin', () => {
     expect(phoneOnly.body.data.latitude).toBeCloseTo(40.4, 5);
   });
 
-  it('hides deposit money from a worker viewing a customer', async () => {
-    const created = await createCustomer({ name: 'Depozit Gizli', address: 'Bakı, Gizli küçə 3' });
+  it('lets a worker view deposit money read-only', async () => {
+    const created = await createCustomer({ name: 'Depozit Gorunur', address: 'Bakı, Görünən küçə 3' });
     const id = created.body.data.customer.id;
 
     const workerView = await api.get(`/api/v1/customers/${id}`).set(auth(worker()));
     expect(workerView.statusCode).toBe(200);
-    expect(workerView.body.data).not.toHaveProperty('depositBalance');
-    expect(workerView.body.data).not.toHaveProperty('depositByType');
-    expect(workerView.body.data.deposits).toBeUndefined();
+    expect(workerView.body.data).toHaveProperty('depositBalance', 0);
+    expect(workerView.body.data).toHaveProperty('depositByType');
+    expect(workerView.body.data.deposits).toEqual([]);
 
     const adminView = await api.get(`/api/v1/customers/${id}`).set(auth(admin()));
     expect(adminView.body.data).toHaveProperty('depositByType');

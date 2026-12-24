@@ -18,7 +18,7 @@ const addDeposit = (customerId: string, body: Record<string, unknown>) =>
   api
     .post('/api/v1/deposits')
     .set(auth(admin()))
-    .send({ idempotencyKey: key('dep'), customerId, type: 'DEPOSIT_IN', waterType: 'FILTERED', ...body });
+    .send({ note: 'Test depozit səbəbi', idempotencyKey: key('dep'), customerId, type: 'DEPOSIT_IN', waterType: 'FILTERED', ...body });
 
 const depositSummary = (customerId: string) =>
   api.get(`/api/v1/deposits/summary/${customerId}`).set(auth(admin()));

@@ -185,17 +185,27 @@ export async function updateWorker(
   return serializeUser(user);
 }
 
-export async function resetWorkerPassword(id: string, actor: Actor, req?: never) {
+export async function resetWorkerPassword(id: string, actor: Actor, req?: never, newPassword?: string) {
   if (actor.role !== Role.ADMIN) throw forbidden('Yalnız administrator şifrə sıfırlaya bilər.');
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw notFound('İşçi tapılmadı.');
 
-  const password = tempPassword();
+  if (newPassword !== undefined) {
+    const parsed = strongPassword.safeParse(newPassword);
+    if (!parsed.success) {
+      throw badRequest(Object.values(parsed.error.flatten().fieldErrors)[0]?.[0] ?? 'Şifrə güclü deyil.');
+    }
+  }
+
+  const custom = newPassword !== undefined;
+  const password = custom ? newPassword! : tempPassword();
   await prisma.user.update({
     where: { id },
     data: {
       passwordHash: await bcrypt.hash(password, config.security.bcryptRounds),
-      mustChangePassword: true,
+      // A system-generated temporary password must be replaced on first login;
+      // a password the admin explicitly chose is ready to use immediately.
+      mustChangePassword: !custom,
       failedLoginAttempts: 0,
       lockedUntil: null,
     },
@@ -210,14 +220,17 @@ export async function resetWorkerPassword(id: string, actor: Actor, req?: never)
     actorId: actor.id,
     actorName: actor.fullName,
     actorRole: actor.role,
-    action: 'user.password_reset',
+    action: custom ? 'user.password_changed' : 'user.password_reset',
     entityType: 'user',
     entityId: id,
-    meta: { targetUsername: user.username },
+    meta: { targetUsername: user.username, customPassword: custom },
     req,
   });
 
-  return { temporaryPassword: password };
+  return {
+    temporaryPassword: custom ? undefined : password,
+    mustChangePassword: !custom,
+  };
 }
 
 export async function listWorkers(

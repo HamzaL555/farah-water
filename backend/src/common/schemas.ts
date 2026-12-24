@@ -407,6 +407,12 @@ export const updateWorkerSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'Heç nə dəyişdirilmədi.' });
 
+export const resetPasswordSchema = z
+  .object({
+    newPassword: strongPassword.optional(),
+  })
+  .default({});
+
 export const updateProfileSchema = z
   .object({
     fullName: z.string().trim().min(2).max(120).optional(),
@@ -442,7 +448,7 @@ export const createDepositSchema = z
     /// configured deposit price for this water type.
     amount: z.coerce.number().min(-1_000_000).max(1_000_000).optional(),
     bottleCount: z.coerce.number().int().min(-100000).max(100000).default(0),
-    note: z.string().trim().max(500).optional(),
+    note: z.string().trim().min(3, 'Depozit əməliyyatının səbəbi ən azı 3 simvol olmalıdır.').max(500),
     occurredAt: z
       .string()
       .refine((v) => !Number.isNaN(Date.parse(v)), 'Tarix düzgün deyil.')

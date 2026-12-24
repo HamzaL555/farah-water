@@ -231,7 +231,8 @@ export interface CreateDepositPayload {
   /** Positive for IN/OUT; signed for ADJUSTMENT. */
   amount: string | number;
   bottleCount: number;
-  note?: string;
+  /** Required reason of the deposit movement (at least 3 chars). */
+  note: string;
   occurredAt?: string;
 }
 

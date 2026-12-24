@@ -118,8 +118,8 @@ export async function listCustomers(
 
   const debtMap = new Map(groups.map((g) => [g.customerId, g]));
   const bottleMap = new Map(bottles.map((g) => [g.customerId, g]));
-  // Deposit balances are admin-only money, and only for the page in view.
-  const depositMap = actor.role === Role.ADMIN ? await depositBalancesFor(ids) : new Map();
+  // Deposit balances are read-only for workers, so include them for every role.
+  const depositMap = await depositBalancesFor(ids);
 
   let items = rows.map((r) => {
     const g = debtMap.get(r.id);
@@ -188,10 +188,7 @@ export async function getCustomerDetail(id: string, actor: Actor) {
     deliveries: deliveries.map(serializeDelivery),
   };
 
-  // Deposit money and the deposit ledger are shown to the admin only. A worker
-  // still sees the customer's phone/address for the delivery, nothing more.
-  if (actor.role !== Role.ADMIN) return base;
-
+  // Workers may view deposit balances and history, but the write routes stay admin-only.
   const [depositSummary, depositRows] = await Promise.all([
     getCustomerDepositSummary(id),
     prisma.customerDeposit.findMany({

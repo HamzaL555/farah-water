@@ -14,7 +14,7 @@ const deposit = (body: Record<string, unknown>) =>
   api
     .post('/api/v1/deposits')
     .set(auth(admin()))
-    .send({ idempotencyKey: key(), ...body });
+    .send({ note: 'Test depozit səbəbi', idempotencyKey: key(), ...body });
 
 const summaryOf = (customerId: string) =>
   api.get(`/api/v1/deposits/summary/${customerId}`).set(auth(admin()));
