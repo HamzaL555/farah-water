@@ -135,7 +135,7 @@ describe('delivery confirmation', () => {
     const priced = await api
       .patch(`/api/v1/deliveries/${delivery.id}`)
       .set(auth(fx.admin!.token))
-      .send({ unitPrice: '2.00' });
+      .send({ unitPrice: '2.00', reason: 'Test qiyməti' });
     expect(priced.statusCode).toBe(200);
 
     const payment = await api
@@ -171,7 +171,7 @@ describe('delivery confirmation', () => {
     const priced = await api
       .patch(`/api/v1/deliveries/${delivery.id}`)
       .set(auth(fx.admin!.token))
-      .send({ unitPrice: '2.00' });
+      .send({ unitPrice: '2.00', reason: 'Test qiyməti' });
     expect(priced.statusCode).toBe(200);
     expect(priced.body.data.totalAmount).toBe(20);
 

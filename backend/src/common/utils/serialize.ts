@@ -176,6 +176,53 @@ export function serializeDelivery(d: DeliveryRow) {
   };
 }
 
+// ------------------------ delivery price history ---------------------------
+
+export function serializeDeliveryPriceHistory(h: {
+  id: string;
+  deliveryId: string;
+  oldPrice: Prisma.Decimal;
+  newPrice: Prisma.Decimal;
+  reason: string;
+  changedById: string;
+  changedAt: Date;
+  changedBy?: { id: string; fullName: string; username?: string; role?: string } | null;
+  delivery?: {
+    id: string;
+    address: string;
+    waterType: string;
+    bottleCount: number;
+    unitPrice: Prisma.Decimal;
+    customer?: { name: string } | null;
+    worker?: { id: string; fullName: string; username: string } | null;
+  } | null;
+}) {
+  return {
+    id: h.id,
+    deliveryId: h.deliveryId,
+    oldPrice: moneyOut(h.oldPrice),
+    newPrice: moneyOut(h.newPrice),
+    reason: h.reason,
+    changedAt: iso(h.changedAt),
+    changedById: h.changedById,
+    changedByName: h.changedBy?.fullName ?? null,
+    changedByUsername: h.changedBy?.username ?? null,
+    changedByRole: h.changedBy?.role ?? null,
+    delivery: h.delivery
+      ? {
+          id: h.delivery.id,
+          address: h.delivery.address,
+          waterType: h.delivery.waterType,
+          bottleCount: h.delivery.bottleCount,
+          unitPrice: moneyOut(h.delivery.unitPrice),
+          customerName: h.delivery.customer?.name ?? null,
+          workerId: h.delivery.worker?.id ?? null,
+          workerName: h.delivery.worker?.fullName ?? null,
+        }
+      : null,
+  };
+}
+
 // ------------------------------ payments ----------------------------------
 
 export function serializePayment(p: {

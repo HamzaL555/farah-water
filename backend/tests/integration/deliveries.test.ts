@@ -70,7 +70,7 @@ describe('deliveries, payments and debts', () => {
     const priced = await api
       .patch('/api/v1/deliveries/' + d.id)
       .set(auth(fx.admin!.token))
-      .send({ unitPrice: '2.00', paidAmount: '12.00', reason: '' });
+      .send({ unitPrice: '2.00', paidAmount: '12.00', reason: 'Sahədə qiymət razılaşdırıldı' });
     expect(priced.statusCode).toBe(200);
     expect(priced.body.data.totalAmount).toBe(20);
     expect(priced.body.data.paidAmount).toBe(12);

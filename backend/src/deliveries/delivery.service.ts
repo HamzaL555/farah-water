@@ -9,10 +9,10 @@ import {
   WorkerType,
 } from '@prisma/client';
 import { prisma } from '../prisma';
-import { AppError, badRequest, forbidden, notFound } from '../common/utils/errors';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../common/utils/errors';
 import { round2 } from '../common/utils/status';
 import { audit } from '../common/utils/audit';
-import { paginate, serializeDelivery, serializePayment, serializeDebtAdjustment, serializeInventoryTx } from '../common/utils/serialize';
+import { paginate, serializeDelivery, serializeDeliveryPriceHistory, serializePayment, serializeDebtAdjustment, serializeInventoryTx } from '../common/utils/serialize';
 import { resolveRange, DateRangePreset, parseLocalDateInput } from '../common/utils/date';
 import { applyInventoryTx, warehouseKey, workerKey } from '../inventory/inventory.service';
 import { resolveSalePrice } from '../prices/prices.service';
@@ -39,6 +39,13 @@ export interface Actor {
   workerType?: WorkerType | null;
 }
 
+/** Delivery status derived from the recorded money, matching the DB check. */
+function statusForAmounts(total: Prisma.Decimal, paid: Prisma.Decimal): DeliveryStatus {
+  if (paid.lessThanOrEqualTo(0)) return DeliveryStatus.UNPAID;
+  if (paid.greaterThanOrEqualTo(total)) return DeliveryStatus.PAID;
+  return DeliveryStatus.PARTIAL;
+}
+
 /**
  * Recomputes paid / debt / status for a delivery from the immutable money
  * ledger. Status is NEVER accepted from the client - it is always recomputed
@@ -63,13 +70,8 @@ export async function recalcDelivery(client: PrismaClientLike, deliveryId: strin
   if (paid.isNegative()) paid = new Prisma.Decimal(0);
   if (paid.greaterThan(delivery.totalAmount)) paid = round2(delivery.totalAmount);
 
+  const status = statusForAmounts(delivery.totalAmount, paid);
   const debt = delivery.totalAmount.minus(paid);
-  const status =
-    paid.lessThanOrEqualTo(0)
-      ? DeliveryStatus.UNPAID
-      : paid.greaterThanOrEqualTo(delivery.totalAmount)
-        ? DeliveryStatus.PAID
-        : DeliveryStatus.PARTIAL;
 
   return client.delivery.update({
     where: { id: deliveryId },
@@ -392,6 +394,10 @@ export async function getDeliveryDetail(id: string, actor: Actor) {
         include: { createdBy: { select: { id: true, fullName: true } } },
       },
       inventory: { orderBy: { createdAt: 'desc' } },
+      priceHistory: {
+        orderBy: { changedAt: 'desc' },
+        include: { changedBy: { select: { id: true, fullName: true, username: true, role: true } } },
+      },
     },
   });
   if (!delivery) throw notFound('Çatdırılma tapılmadı.');
@@ -407,6 +413,7 @@ export async function getDeliveryDetail(id: string, actor: Actor) {
     payments: delivery.payments.map(serializePayment),
     debtAdjustments: delivery.debtsAdj.map(serializeDebtAdjustment),
     inventoryTransactions: delivery.inventory.map(serializeInventoryTx),
+    priceHistory: delivery.priceHistory.map(serializeDeliveryPriceHistory),
   };
 }
 
@@ -649,6 +656,19 @@ export async function updateDelivery(
   if (!before) throw notFound('Çatdırılma tapılmadı.');
   if (before.status === DeliveryStatus.CANCELLED) throw badRequest('Ləğv edilmiş çatdırılma dəyişdirilə bilməz.');
 
+  const reason = patch.reason?.trim() ?? '';
+  const requestedUnitPrice =
+    patch.unitPrice !== undefined ? round2(new Prisma.Decimal(patch.unitPrice)) : null;
+  if (requestedUnitPrice && requestedUnitPrice.isNegative()) {
+    throw badRequest('Qiymət negatif ola bilməz.');
+  }
+  const priceChanged = requestedUnitPrice !== null && !requestedUnitPrice.equals(before.unitPrice);
+  // Every price change must state why it happened. Other edits (note, address)
+  // and a payment-only correction keep the reason optional as before.
+  if (priceChanged && reason.length < 3) {
+    throw badRequest('Qiymət dəyişikliyinin səbəbi ən azı 3 simvol olmalıdır.');
+  }
+
   const isConfirmed = before.confirmedAt != null;
 
   // Money may not be attached to a delivery that the balance has not accepted
@@ -669,10 +689,8 @@ export async function updateDelivery(
   return prisma.$transaction(async (tx) => {
     const data: Prisma.DeliveryUpdateInput = { address: patch.address ?? before.address, note: patch.note ?? before.note };
 
-    if (patch.unitPrice !== undefined) {
-      const unitPrice = round2(new Prisma.Decimal(patch.unitPrice));
-      if (unitPrice.isNegative()) throw badRequest('Qiymət negatif ola bilməz.');
-      data.unitPrice = unitPrice;
+    if (requestedUnitPrice !== null) {
+      data.unitPrice = requestedUnitPrice;
     }
 
     let bottleDelta = 0;
@@ -690,18 +708,33 @@ export async function updateDelivery(
 
     // Resolve from the local values rather than the loose update-input type.
     const finalUnitPrice =
-      patch.unitPrice !== undefined ? round2(new Prisma.Decimal(patch.unitPrice)) : before.unitPrice;
+      requestedUnitPrice !== null ? requestedUnitPrice : before.unitPrice;
     const finalBottleCount = patch.bottleCount ?? before.bottleCount;
     const finalTotal = round2(finalUnitPrice.mul(finalBottleCount));
+    if (priceChanged && patch.paidAmount === undefined && finalTotal.lessThan(before.paidAmount)) {
+      throw badRequest(
+        `Yeni qiymət üzrə ümumi məbləğ artıq ödənilmiş məbləğdən (${before.paidAmount.toFixed(2)} AZN) az ola bilməz.`,
+      );
+    }
     data.totalAmount = finalTotal;
 
     // debt_amount must move in the SAME statement as total_amount. The table
-    // carries `CHECK (debt_amount = total_amount - paid_amount)`, so updating
-    // only the total leaves the row momentarily inconsistent and PostgreSQL
-    // rejects it. `paidAmount` is untouched here, so this is exactly the
-    // identity recalcDelivery is about to re-derive from the ledger.
-    if (!finalTotal.equals(before.totalAmount)) {
-      data.debtAmount = finalTotal.minus(before.paidAmount);
+    // carries `CHECK (debt_amount = total_amount - paid_amount)` and checks
+    // that status agrees with the money, so updating only the total leaves the
+    // row momentarily inconsistent and PostgreSQL rejects it. When the new
+    // total drops below the already recorded paidAmount (only possible when
+    // this same request also supplies a corrected paidAmount), the claim uses
+    // min(old paid, new total) as a consistent provisional value; the payment
+    // ledger correction below and recalcDelivery then write the final figures.
+    const provisionalPaid = before.paidAmount.greaterThan(finalTotal)
+      ? finalTotal
+      : before.paidAmount;
+    if (!finalTotal.equals(before.totalAmount) || !provisionalPaid.equals(before.paidAmount)) {
+      data.debtAmount = finalTotal.minus(provisionalPaid);
+      data.status = statusForAmounts(finalTotal, provisionalPaid);
+      if (!provisionalPaid.equals(before.paidAmount)) {
+        data.paidAmount = provisionalPaid;
+      }
     }
 
     // Claim the row first with an optimistic check on bottleCount. If a second
@@ -710,7 +743,11 @@ export async function updateDelivery(
     // concurrent edits carrying the same delta would deduct twice while the
     // delivery only moved once.
     const claimed = await tx.delivery.updateMany({
-      where: { id, bottleCount: before.bottleCount },
+      where: {
+        id,
+        bottleCount: before.bottleCount,
+        ...(requestedUnitPrice !== null ? { unitPrice: before.unitPrice } : {}),
+      },
       data,
     });
     if (claimed.count === 0) {
@@ -719,6 +756,24 @@ export async function updateDelivery(
         'Çatdırılma bu arada başqa istifadəçi tərəfindən dəyişdirildi. Yenidən yoxlayın.',
         'CONCURRENT_UPDATE',
       );
+    }
+
+    // Every actual price change is preserved in the append-only history with
+    // its old/new price, mandatory reason, actor and exact time.
+    let priceChangeId: string | null = null;
+    if (priceChanged) {
+      const change = await tx.deliveryPriceHistory.create({
+        data: {
+          deliveryId: id,
+          oldPrice: before.unitPrice,
+          newPrice: finalUnitPrice,
+          reason,
+          changedById: actor.id,
+          idempotencyKey: `delivery:admin-price:${id}:${newIdempotencyKey()}`,
+        },
+        select: { id: true },
+      });
+      priceChangeId = change.id;
     }
 
     if (bottleDelta > 0 && isConfirmed) {
@@ -774,18 +829,19 @@ export async function updateDelivery(
 
       const existing = await tx.payment.findMany({ where: { deliveryId: id, voidedAt: null } });
       const nowPaid = existing.reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0));
-      // A blank reason is fine; the ledger already says who changed what and
-      // when, and an invented excuse would be worse than none.
-      const reason = patch.reason?.trim() || 'Qiymət / ödəniş düzəlişi';
+      // A blank reason is fine for a payment-only correction; the ledger
+      // already says who changed what and when. Price changes above require
+      // the reason because they are recorded in the price history.
+      const paymentReason = reason || 'Qiymət / ödəniş düzəlişi';
 
       if (!target.equals(nowPaid)) {
         for (const p of existing) {
           const voided = await tx.payment.update({
             where: { id: p.id },
-            data: { voidedAt: new Date(), voidedById: actor.id, voidReason: reason },
+            data: { voidedAt: new Date(), voidedById: actor.id, voidReason: paymentReason },
             select: { id: true, method: true, amount: true, deliveryId: true, customerId: true },
           });
-          await restoreDepositForVoidedPayment(tx, voided, actor, reason);
+          await restoreDepositForVoidedPayment(tx, voided, actor, paymentReason);
         }
         if (target.greaterThan(0)) {
           await tx.payment.create({
@@ -799,7 +855,7 @@ export async function updateDelivery(
               amount: target,
               method: PaymentMethod.CASH,
               paidAt: new Date(),
-              note: `Administrator tərəfindən düzəldildi: ${reason}`,
+              note: `Administrator tərəfindən düzəldildi: ${paymentReason}`,
               recordedById: actor.id,
             },
           });
@@ -819,7 +875,18 @@ export async function updateDelivery(
       entityId: id,
       before: serializeDelivery(before as never),
       after: serialized,
-      meta: { reason: patch.reason?.trim() || null, bottleDelta, paidAmountSet: patch.paidAmount },
+      meta: {
+        reason: reason || null,
+        bottleDelta,
+        paidAmountSet: patch.paidAmount,
+        priceChangeId,
+        ...(priceChanged && requestedUnitPrice
+          ? {
+              oldUnitPrice: before.unitPrice.toFixed(2),
+              newUnitPrice: requestedUnitPrice.toFixed(2),
+            }
+          : {}),
+      },
       req,
     });
     return serialized;
@@ -847,4 +914,248 @@ export async function updateDelivery(
     }
     return serialized;
   });
+}
+
+/**
+ * Change a delivery's per-bottle price (worker on their own delivery, or an
+ * admin on any delivery). The mandatory reason and old/new price are stored in
+ * the append-only `delivery_price_history`; totalAmount, debt and status are
+ * recalculated in the same transaction from the payment ledger.
+ *
+ * `idempotencyKey` makes a retry of the same request return the already
+ * recorded result instead of writing a second price change.
+ */
+export async function changeDeliveryPrice(
+  id: string,
+  input: { unitPrice: string | number; reason: string; idempotencyKey: string },
+  actor: Actor,
+  req?: never,
+) {
+  const reason = input.reason.trim();
+  if (reason.length < 3) {
+    throw badRequest('Qiymət dəyişikliyinin səbəbi ən azı 3 simvol olmalıdır.');
+  }
+
+  let requestedPrice: Prisma.Decimal;
+  try {
+    requestedPrice = round2(new Prisma.Decimal(input.unitPrice));
+  } catch {
+    throw badRequest('Qiymət düzgün yazılmalıdır.');
+  }
+  if (!requestedPrice.isFinite() || requestedPrice.isNegative()) {
+    throw badRequest('Qiymət mənfi ola bilməz.');
+  }
+  if (requestedPrice.greaterThan(1_000_000)) {
+    throw badRequest('Qiymət çox böyükdür.');
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.delivery.findUnique({ where: { id } });
+    if (!current) throw notFound('Çatdırılma tapılmadı.');
+
+    if (actor.role !== Role.ADMIN && current.workerId !== actor.id) {
+      throw forbidden('Yalnız çatdırılmanın işçisi və ya administrator qiyməti dəyişə bilər.');
+    }
+
+    // Retry of the same request: return the existing state, never double-apply.
+    const existingChange = await tx.deliveryPriceHistory.findUnique({
+      where: { idempotencyKey: input.idempotencyKey },
+      include: { changedBy: { select: { id: true, fullName: true, username: true, role: true } } },
+    });
+    if (existingChange) {
+      if (existingChange.deliveryId !== id) {
+        throw conflict('Bu əməliyyat açarı başqa çatdırılmaya aiddir.');
+      }
+      const already = await tx.delivery.findUniqueOrThrow({
+        where: { id },
+        include: DELIVERY_RELATIONS,
+      });
+      return {
+        delivery: serializeDelivery(already as never),
+        priceChange: serializeDeliveryPriceHistory(existingChange as never),
+        duplicate: true,
+        before: null as ReturnType<typeof serializeDelivery> | null,
+        oldPrice: existingChange.oldPrice,
+        newPrice: existingChange.newPrice,
+      };
+    }
+
+    if (current.status === DeliveryStatus.CANCELLED) {
+      throw badRequest('Ləğv edilmiş çatdırılmanın qiyməti dəyişdirilə bilməz.');
+    }
+    if (current.unitPrice.equals(requestedPrice)) {
+      throw badRequest('Yeni qiymət mövcud qiymətlə eynidir.');
+    }
+
+    const newTotal = round2(requestedPrice.mul(current.bottleCount));
+    if (newTotal.lessThan(current.paidAmount)) {
+      throw badRequest(
+        `Yeni qiymət üzrə ümumi məbləğ artıq ödənilmiş məbləğdən (${current.paidAmount.toFixed(2)} AZN) az ola bilməz.`,
+      );
+    }
+
+    // Optimistic claim on the price we read: if another price change won the
+    // race, abort instead of writing a history row with a stale oldPrice.
+    const claimed = await tx.delivery.updateMany({
+      where: { id, status: { not: DeliveryStatus.CANCELLED }, unitPrice: current.unitPrice },
+      data: {
+        unitPrice: requestedPrice,
+        totalAmount: newTotal,
+        debtAmount: newTotal.minus(current.paidAmount),
+        status: statusForAmounts(newTotal, current.paidAmount),
+      },
+    });
+    if (claimed.count === 0) {
+      throw new AppError(
+        409,
+        'Çatdırılma bu arada başqa istifadəçi tərəfindən dəyişdirildi. Yenidən yoxlayın.',
+        'CONCURRENT_UPDATE',
+      );
+    }
+
+    const history = await tx.deliveryPriceHistory.create({
+      data: {
+        deliveryId: id,
+        oldPrice: current.unitPrice,
+        newPrice: requestedPrice,
+        reason,
+        changedById: actor.id,
+        idempotencyKey: input.idempotencyKey,
+      },
+      include: { changedBy: { select: { id: true, fullName: true, username: true, role: true } } },
+    });
+
+    // Re-derive paid/debt/status from the actual payment ledger so setting a
+    // new price can never leave the delivery half-updated.
+    await recalcDelivery(tx, id);
+    const updated = await tx.delivery.findUniqueOrThrow({
+      where: { id },
+      include: DELIVERY_RELATIONS,
+    });
+
+    return {
+      delivery: serializeDelivery(updated as never),
+      priceChange: serializeDeliveryPriceHistory(history as never),
+      duplicate: false,
+      before: serializeDelivery(current as never) as ReturnType<typeof serializeDelivery> | null,
+      oldPrice: current.unitPrice,
+      newPrice: requestedPrice,
+    };
+  });
+
+  if (!result.duplicate) {
+    await audit({
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role,
+      action: 'delivery.price_changed',
+      entityType: 'delivery',
+      entityId: id,
+      before: result.before,
+      after: result.delivery,
+      meta: {
+        priceChangeId: result.priceChange.id,
+        oldPrice: result.oldPrice.toFixed(2),
+        newPrice: result.newPrice.toFixed(2),
+        reason,
+      },
+      req,
+    });
+
+    await createNotification({
+      userId: actor.id,
+      actorId: actor.id,
+      actorName: actor.fullName,
+      actorRole: actor.role,
+      kind: 'DELIVERY',
+      action: 'DELIVERY_PRICE_CHANGED',
+      title: 'Çatdırılma qiyməti dəyişdirildi',
+      message:
+        `${actor.fullName} ${(result.delivery as { customerName?: string | null }).customerName || 'çatdırılmanın'} ` +
+        `qiymətini ${result.oldPrice.toFixed(2)} AZN-dən ${result.newPrice.toFixed(2)} AZN-ə dəyişdi. ` +
+        `Səbəb: ${reason}`,
+      note: reason,
+      relatedId: id,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Admin-only list of every delivery price change, newest first, with filters
+ * for the delivery, worker, actor, reason/customer/worker text and date range.
+ */
+export async function listDeliveryPriceHistory(
+  query: {
+    deliveryId?: string;
+    workerId?: string;
+    changedById?: string;
+    search?: string;
+    preset?: DateRangePreset;
+    from?: string;
+    to?: string;
+    page?: number;
+    pageSize?: number;
+  },
+  actor: Actor,
+) {
+  if (actor.role !== Role.ADMIN) {
+    throw forbidden('Çatdırılma qiymət tarixçəsini yalnız administrator görə bilər.');
+  }
+
+  const page = Math.max(1, Number(query.page) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(query.pageSize) || 25));
+  const { start, end } = resolveRange(
+    query.preset,
+    query.from ? new Date(query.from) : null,
+    query.to ? new Date(query.to) : null,
+  );
+  const search = query.search?.trim();
+
+  const where: Prisma.DeliveryPriceHistoryWhereInput = {
+    ...(query.deliveryId ? { deliveryId: query.deliveryId } : {}),
+    ...(query.changedById ? { changedById: query.changedById } : {}),
+    ...(query.workerId ? { delivery: { workerId: query.workerId } } : {}),
+    ...(start || end
+      ? { changedAt: { ...(start ? { gte: start } : {}), ...(end ? { lt: end } : {}) } }
+      : {}),
+    ...(search
+      ? {
+          OR: [
+            { reason: { contains: search, mode: 'insensitive' } },
+            { delivery: { address: { contains: search, mode: 'insensitive' } } },
+            { delivery: { customer: { name: { contains: search, mode: 'insensitive' } } } },
+            { changedBy: { fullName: { contains: search, mode: 'insensitive' } } },
+            { changedBy: { username: { contains: search, mode: 'insensitive' } } },
+          ],
+        }
+      : {}),
+  };
+
+  const [rows, total] = await Promise.all([
+    prisma.deliveryPriceHistory.findMany({
+      where,
+      orderBy: { changedAt: 'desc' },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      include: {
+        changedBy: { select: { id: true, fullName: true, username: true, role: true } },
+        delivery: {
+          select: {
+            id: true,
+            address: true,
+            waterType: true,
+            bottleCount: true,
+            unitPrice: true,
+            customer: { select: { name: true } },
+            worker: { select: { id: true, fullName: true, username: true } },
+          },
+        },
+      },
+    }),
+    prisma.deliveryPriceHistory.count({ where }),
+  ]);
+
+  return paginate(rows.map((row) => serializeDeliveryPriceHistory(row as never)), total, page, pageSize);
 }

@@ -214,6 +214,37 @@ export const updateDeliverySchema = z.object({
   reason: z.string().trim().max(500).default(''),
 });
 
+/**
+ * A dedicated price-only change: used by a worker on their own delivery and
+ * by an admin from the delivery screen. The reason is mandatory for every
+ * price change, and the old/new price, reason, actor and time are recorded
+ * in the append-only delivery price history.
+ */
+export const changeDeliveryPriceSchema = z.object({
+  unitPrice: z.union([
+    z.number().min(0, 'Qiymət mənfi ola bilməz.').max(1_000_000),
+    z.string().trim().min(1, 'Qiymət yazılmalıdır.').regex(/^\d+(\.\d{1,2})?$/, 'Qiymət düzgün yazılmalıdır.'),
+  ]),
+  reason: z
+    .string({ error: 'Qiymət dəyişikliyinin səbəbi yazılmalıdır.' })
+    .trim()
+    .min(3, 'Qiymət dəyişikliyinin səbəbi ən azı 3 simvol olmalıdır.')
+    .max(500, 'Səbəb 500 simvoldan çox ola bilməz.'),
+  idempotencyKey: z.string().min(8, 'İdempotentlik açarı ən azı 8 simvol olmalıdır.').max(100),
+});
+
+export const listDeliveryPriceHistorySchema = z.object({
+  deliveryId: z.string().uuid().optional(),
+  workerId: z.string().uuid().optional(),
+  changedById: z.string().uuid().optional(),
+  search: z.string().trim().max(120).optional(),
+  preset: rangePreset,
+  from: dateFromQuery,
+  to: dateFromQuery,
+  page: intFromQuery(1, 100000),
+  pageSize: intFromQuery(1, 100),
+});
+
 // ------------------------------- payments --------------------------------
 
 export const createPaymentSchema = z.object({

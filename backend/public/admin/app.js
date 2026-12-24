@@ -2307,17 +2307,29 @@
   var DEPOSIT_FILTER = { customerId: '', type: '', waterType: '', from: '', to: '' };
 
   // -------------------------------------------------------- deliveries --
+  var DELIVERY_HISTORY_SEARCH = '';
+
   async function pageDeliveries(view) {
     var url = '/deliveries?pageSize=50';
     var s = $('#del-s') ? $('#del-s').value : '';
     var st = $('#del-status') ? $('#del-status').value : '';
     var cf = $('#del-confirm') ? $('#del-confirm').value : '';
+    var debtChecked = $('#del-debt') && $('#del-debt').checked;
+    var hs = DELIVERY_HISTORY_SEARCH;
     if (s) url += '&search=' + encodeURIComponent(s);
     if (st) url += '&status=' + st;
     if (cf) url += '&confirmation=' + cf;
-    if ($('#del-debt') && $('#del-debt').checked) url += '&onlyDebts=true';
+    if (debtChecked) url += '&onlyDebts=true';
 
-    var data = await api('GET', url);
+    var calls = [api('GET', url)];
+    if (isAdmin()) {
+      var hurl = '/deliveries/price-history?pageSize=50';
+      if (hs) hurl += '&search=' + encodeURIComponent(hs);
+      calls.push(api('GET', hurl));
+    }
+    var results = await Promise.all(calls);
+    var data = results[0];
+    var hist = results[1] || { items: [], total: 0 };
 
     var rows = data.items.map(function (d) {
       var mt = deliveryMapTarget(d);
@@ -2346,8 +2358,7 @@
       ];
     });
 
-    view.innerHTML =
-      '<div class="toolbar">' +
+    var html = '<div class="toolbar">' +
         '<input id="del-s" class="grow" placeholder="Müştəri, ünvan və ya ofis" value="' + esc(s) + '" />' +
         '<select id="del-confirm">' +
           '<option value="">Bütün çatdırılmalar</option>' +
@@ -2360,7 +2371,7 @@
           '<option value="PAID"' + (st === 'PAID' ? ' selected' : '') + '>Ödənilib</option>' +
         '</select>' +
         '<label class="small nowrap" style="display:flex;align-items:center;gap:5px">' +
-          '<input type="checkbox" id="del-debt" style="width:auto" /> yalnız borclar</label>' +
+          '<input type="checkbox" id="del-debt" style="width:auto"' + (debtChecked ? ' checked' : '') + ' /> yalnız borclar</label>' +
         '<button class="btn btn-secondary" id="del-go">Filtr et</button>' +
         '<div style="flex:1"></div>' +
         '<button class="btn btn-primary" id="add-del">+ Yeni çatdırılma</button>' +
@@ -2373,6 +2384,42 @@
           { label: 'Təsdiq' }, { label: 'Status' }, { label: '', cls: 'actions' },
         ], rows, 'Çatdırılma yoxdur.'), true);
 
+    if (isAdmin()) {
+      var hrows = (hist.items || []).map(function (h) {
+        var dl = h.delivery || {};
+        var about = esc(dl.customerName || '—') +
+          (dl.address ? '<div class="small muted">' + esc(dl.address) + '</div>' : '') +
+          '<div class="small muted">İşçi: ' + esc(dl.workerName || '—') + '</div>';
+        var who = esc(h.changedByName || '—') +
+          (h.changedByRole
+            ? ' <span class="badge ' + (h.changedByRole === 'ADMIN' ? 'badge-info' : 'badge-muted') + '">' +
+              (h.changedByRole === 'ADMIN' ? 'Administrator' : 'İşçi') + '</span>'
+            : '');
+        return [
+          dateTimeFull(h.changedAt),
+          about,
+          money(h.oldPrice),
+          money(h.newPrice),
+          esc(h.reason),
+          who,
+          '<button class="btn btn-outline btn-sm" data-hdel="' + esc(h.deliveryId) + '">Aç</button>',
+        ];
+      });
+      html += panel('Qiymət dəyişiklikləri (' + hist.total + ')', '',
+        '<div class="toolbar">' +
+          '<input id="dph-s" class="grow" placeholder="Müştəri, ünvan, işçi və ya səbəb" value="' + esc(hs) + '" />' +
+          '<button class="btn btn-secondary" id="dph-go">Axtar</button>' +
+          '<div class="small muted">Hər qiymət dəyişikliyi köhnə və yeni qiymət, səbəb, dəyişən şəxs və tarix/saat ilə saxlanılır.</div>' +
+        '</div>' +
+        table([
+          { label: 'Tarix / saat' }, { label: 'Çatdırılma' },
+          { label: 'Köhnə', num: true }, { label: 'Yeni', num: true },
+          { label: 'Səbəb' }, { label: 'Dəyişən' }, { label: '', cls: 'actions' },
+        ], hrows, 'Hələ qiymət dəyişikliyi yoxdur.'), true);
+    }
+
+    view.innerHTML = html;
+
     $('#del-go').addEventListener('click', function () { navigate('deliveries'); });
     $('#del-s').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') navigate('deliveries');
@@ -2382,6 +2429,19 @@
       b.addEventListener('click', function () { openDelivery(b.dataset.id); });
     });
     $('#add-del').addEventListener('click', function () { openDelivery(null); });
+    if ($('#dph-go')) {
+      var applyHistorySearch = function () {
+        DELIVERY_HISTORY_SEARCH = $('#dph-s').value.trim();
+        navigate('deliveries');
+      };
+      $('#dph-go').addEventListener('click', applyHistorySearch);
+      $('#dph-s').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') applyHistorySearch();
+      });
+      $$('#view button[data-hdel]').forEach(function (b) {
+        b.addEventListener('click', function () { openDelivery(b.dataset.hdel); });
+      });
+    }
   }
 
   /**
@@ -2497,7 +2557,25 @@
         : '') +
       '<div class="mt">' + table([
         { label: 'Tarix' }, { label: 'Məbləğ', num: true }, { label: 'Üsul' }, { label: '' }, { label: '', cls: 'actions' },
-      ], rows, 'Ödəniş yoxdur.') + '</div>',
+      ], rows, 'Ödəniş yoxdur.') + '</div>' +
+      '<div class="mt"><h4 style="margin:0 0 8px">Qiymət tarixçəsi</h4>' +
+        table([
+          { label: 'Tarix / saat' }, { label: 'Köhnə', num: true }, { label: 'Yeni', num: true },
+          { label: 'Səbəb' }, { label: 'Dəyişən' },
+        ], (d.priceHistory || []).map(function (h) {
+          return [
+            dateTimeFull(h.changedAt),
+            money(h.oldPrice),
+            money(h.newPrice),
+            esc(h.reason),
+            esc(h.changedByName || '—') +
+              (h.changedByRole
+                ? ' <span class="badge ' + (h.changedByRole === 'ADMIN' ? 'badge-info' : 'badge-muted') + '">' +
+                  (h.changedByRole === 'ADMIN' ? 'Administrator' : 'İşçi') + '</span>'
+                : ''),
+          ];
+        }), 'Qiymət dəyişikliyi yoxdur.') +
+      '</div>',
       [
         { label: 'Bağla', kind: 'outline' },
         ...(canConfirm
@@ -2513,6 +2591,12 @@
           : []),
         ...(isAdmin() && d.status !== 'CANCELLED' && d.isConfirmed
           ? [{ label: 'Qiymət / ödəniş', kind: 'primary', onClick: function () { closeModal(); deliveryPriceForm(d); } }]
+          : []),
+        ...(isAdmin() && d.status !== 'CANCELLED' && !d.isConfirmed
+          ? [{ label: 'Qiyməti dəyiş', kind: 'primary', onClick: function () { closeModal(); deliveryPriceChangeForm(d); } }]
+          : []),
+        ...(!isAdmin() && mine && d.status !== 'CANCELLED'
+          ? [{ label: 'Qiyməti dəyiş', kind: 'primary', onClick: function () { closeModal(); deliveryPriceChangeForm(d); } }]
           : []),
       ]);
 
@@ -2549,6 +2633,48 @@
   }
 
   /**
+   * Price-only edit for the owning worker (and for an admin before
+   * confirmation). The reason is mandatory, and every change is kept in the
+   * append-only price history with old/new price, reason, actor and time.
+   */
+  function deliveryPriceChangeForm(d) {
+    var idempotencyKey = idem('delivery-price');
+    openModal('Qiyməti dəyiş',
+      '<div class="alert alert-info">Hazırkı qiymət: <strong>' + money(d.unitPrice) + ' AZN</strong>' +
+        ' · Bidon: <strong>' + Number(d.bottleCount || 0) + '</strong>' +
+        ' · Ümumi: <strong>' + money(d.totalAmount) + ' AZN</strong>' +
+        ' · Ödənilən: <strong>' + money(d.paidAmount) + ' AZN</strong></div>' +
+      moneyField('dp-price', 'Yeni bir bidon qiyməti (AZN)', String(d.unitPrice ?? '0')) +
+      textField('dp-reason', 'Dəyişikliyin səbəbi (məcburi, ən azı 3 simvol)', '', { multiline: true }) +
+      '<div class="small muted">Köhnə və yeni qiymət, səbəb, dəyişən şəxs və tarix/saat tarixçədə saxlanılır. ' +
+        'Yeni ümumi məbləğ artıq ödənilmiş məbləğdən az ola bilməz.</div>',
+      [
+        { label: 'İmtina', kind: 'outline', onClick: function () { closeModal(); openDelivery(d.id); } },
+        { label: 'Yadda saxla', kind: 'primary', onClick: function () {
+          var price = $('#dp-price').value.trim().replace(',', '.');
+          var reason = $('#dp-reason').value.trim();
+          if (!/^\d+(\.\d{1,2})?$/.test(price)) throw new Error('Qiymət düzgün yazılmalıdır (məs. 2.50).');
+          if (parseFloat(price) === parseFloat(d.unitPrice)) throw new Error('Yeni qiymət mövcud qiymətlə eynidir.');
+          var total = Math.round(parseFloat(price) * Number(d.bottleCount || 0) * 100) / 100;
+          if (total < parseFloat(d.paidAmount || 0)) {
+            throw new Error('Yeni ümumi məbləğ artıq ödənilmiş məbləğdən (' + money(d.paidAmount) + ' AZN) az ola bilməz.');
+          }
+          if (reason.length < 3) throw new Error('Qiymət dəyişikliyinin səbəbi ən azı 3 simvol olmalıdır.');
+          return api('PATCH', '/deliveries/' + d.id + '/price', {
+            unitPrice: price,
+            reason: reason,
+            idempotencyKey: idempotencyKey,
+          }).then(function () {
+            closeModal();
+            toast('Qiymət dəyişdirildi və tarixçəyə yazıldı.', 'ok');
+            navigate(state.route || 'deliveries');
+            openDelivery(d.id);
+          });
+        } },
+      ]);
+  }
+
+  /**
    * Admin-only: set the bottle price and state how much was collected.
    *
    * Both go in one save so the total, the debt and the status are recomputed
@@ -2562,17 +2688,23 @@
         ' · Ödənilən: <strong>' + money(d.paidAmount) + ' AZN</strong></div>' +
       moneyField('e-price', 'Bir bidonun qiyməti', String(d.unitPrice ?? '0')) +
       moneyField('e-paid', 'Ödənilən məbləğ', String(d.paidAmount ?? '0'), '0 yazsanız tam ödənməmiş qalır') +
-      textField('e-reason', 'Səbəb (istəyə bağlı)', '', {}),
+      textField('e-reason', 'Səbəb (qiymət dəyişirsə məcburi)', '', { multiline: true }) +
+      '<div class="small muted">Qiymət dəyişdikdə köhnə və yeni qiymət, səbəb, dəyişən şəxs və tarix/saat qiymət tarixçəsinə yazılır.</div>',
       [
         { label: 'Ləğv et', kind: 'outline' },
         { label: 'Yadda saxla', kind: 'primary', onClick: function () {
           var reason = $('#e-reason').value.trim();
-          var price = $('#e-price').value.trim();
-          var paid = $('#e-paid').value.trim() || '0';
-          if (parseFloat(paid) < 0) throw new Error('Ödənilən məbləğ negatif ola bilməz.');
+          var price = $('#e-price').value.trim().replace(',', '.');
+          var paid = $('#e-paid').value.trim().replace(',', '.') || '0';
+          if (!/^\d+(\.\d{1,2})?$/.test(price)) throw new Error('Qiymət düzgün yazılmalıdır (məs. 2.50).');
+          if (!/^\d+(\.\d{1,2})?$/.test(paid)) throw new Error('Ödənilən məbləğ düzgün yazılmalıdır (məs. 12.00).');
+          if (parseFloat(paid) < 0) throw new Error('Ödənilən məbləğ negativ ola bilməz.');
           var total = parseFloat(price) * d.bottleCount;
           if (parseFloat(paid) > total) {
             throw new Error('Ödənilən məbləğ ümumi məbləğdən (' + money(total) + ') çox ola bilməz.');
+          }
+          if (parseFloat(price) !== parseFloat(d.unitPrice) && reason.length < 3) {
+            throw new Error('Qiymət dəyişikliyinin səbəbi ən azı 3 simvol olmalıdır.');
           }
           return api('PATCH', '/deliveries/' + d.id, {
             unitPrice: price,

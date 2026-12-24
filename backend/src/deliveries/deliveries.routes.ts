@@ -7,17 +7,21 @@ import { actorOf, param } from '../common/utils/actor';
 import {
   uuidParam,
   cancelDeliverySchema,
+  changeDeliveryPriceSchema,
   confirmDeliverySchema,
   createDeliverySchema,
   listDeliveriesSchema,
+  listDeliveryPriceHistorySchema,
   updateDeliverySchema,
 } from '../common/schemas';
 import {
   cancelDelivery,
+  changeDeliveryPrice,
   confirmDelivery,
   createDelivery,
   getDeliveryDetail,
   listDeliveries,
+  listDeliveryPriceHistory,
   updateDelivery,
 } from './delivery.service';
 import { prisma } from '../prisma';
@@ -47,11 +51,37 @@ deliveriesRouter.post(
   }),
 );
 
+// Admin sees every delivery price change with old/new price, reason, actor
+// and timestamp. Declared before /:id so "price-history" is not read as an id.
+deliveriesRouter.get(
+  '/price-history',
+  requireRole(Role.ADMIN),
+  validate(listDeliveryPriceHistorySchema, 'query'),
+  asyncHandler(async (req, res) => {
+    res.json({ data: await listDeliveryPriceHistory(req.query as never, actorOf(req)) });
+  }),
+);
+
 deliveriesRouter.get(
   '/:id',
   validate(uuidParam, 'params'),
   asyncHandler(async (req, res) => {
     res.json({ data: await getDeliveryDetail(param(req, 'id'), actorOf(req)) });
+  }),
+);
+
+// A worker changes the price of their own delivery; an admin may change any.
+// The reason is mandatory and every change is appended to the price history.
+deliveriesRouter.patch(
+  '/:id/price',
+  validate(uuidParam, 'params'),
+  validate(changeDeliveryPriceSchema),
+  asyncHandler(async (req, res) => {
+    const result = await changeDeliveryPrice(param(req, 'id'), req.body, actorOf(req), req as never);
+    res.json({
+      data: result.delivery,
+      meta: { duplicate: result.duplicate, priceChange: result.priceChange },
+    });
   }),
 );
 

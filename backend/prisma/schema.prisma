@@ -168,6 +168,7 @@ model User {
   priceReviews        PriceChangeRequest[]   @relation("PriceRequestReviewedBy")
   priceChanges        PriceHistory[]         @relation("PriceChangedBy")
   pricesSet           WaterPrice[]           @relation("WaterPriceUpdatedBy")
+  deliveryPriceChanges DeliveryPriceHistory[] @relation("DeliveryPriceChangedBy")
   expenses            Expense[]
 
   @@index([role, isActive])
@@ -335,6 +336,7 @@ model Delivery {
   debtsAdj    DebtAdjustment[]
   corrections DeliveryCorrection[]
   inventory   InventoryTransaction[]
+  priceHistory DeliveryPriceHistory[]
   order       Order?
 
   @@index([workerId, deliveredAt])
@@ -676,6 +678,31 @@ model DeliveryCorrection {
   @@index([status])
   @@index([requestedById, requestedAt])
   @@map("delivery_corrections")
+}
+
+/// Append-only history of every change to a delivery's per-bottle price.
+/// A worker may change the price of their own delivery; an admin may change
+/// any delivery's price. Every change records the old price, the new price,
+/// the mandatory reason, who made it and the exact time. `oldPrice` and
+/// `newPrice` are the per-bottle price, while the delivery's totalAmount is
+/// always `newPrice * bottleCount`.
+model DeliveryPriceHistory {
+  id             String   @id @default(uuid())
+  deliveryId     String
+  oldPrice       Decimal  @db.Decimal(12, 2)
+  newPrice       Decimal  @db.Decimal(12, 2)
+  reason         String
+  changedById    String
+  changedAt      DateTime @default(now())
+  idempotencyKey String   @unique
+
+  delivery  Delivery @relation(fields: [deliveryId], references: [id], onDelete: Restrict)
+  changedBy User     @relation("DeliveryPriceChangedBy", fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@index([deliveryId, changedAt])
+  @@index([changedById, changedAt])
+  @@index([changedAt])
+  @@map("delivery_price_history")
 }
 
 model AuditLog {
